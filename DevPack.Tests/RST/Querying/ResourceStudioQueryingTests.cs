@@ -709,6 +709,40 @@ namespace RT_MediaOps.Plan.RST.Querying
 			Assert.IsTrue(capabilities.Any(x => x.Discretes.Count > 1), "No capability with multiple discretes.");
 		}
 
+		[TestMethod]
+		public void ReadPartialCapabilities_NameOnly_ReturnsOnlyName()
+		{
+			var partialQuery = new PartialQuery<Capability>(CapabilityFilter.ToQuery().OrderBy(CapabilityExposers.Name)).Include(CapabilityExposers.Name);
+
+			var partialObjects = TestContext.Api.Capabilities.ReadPartial(partialQuery).ToList();
+
+			CollectionAssert.AreEqual(Setup.Capabilities.Select(x => x.Name).OrderBy(x => x).ToList(), partialObjects.Select(x => x.GetValue(CapabilityExposers.Name)).ToList());
+			AssertOnlyCapabilityNameIsSelected(partialObjects);
+		}
+
+		[TestMethod]
+		public void ReadPartialPagedCapabilities_NameOnly_ReturnsOnlyName()
+		{
+			var partialQuery = new PartialQuery<Capability>(CapabilityFilter.ToQuery().OrderBy(CapabilityExposers.Name)).Include(CapabilityExposers.Name);
+
+			var partialObjects = TestContext.Api.Capabilities.ReadPartialPaged(partialQuery, 2).SelectMany(x => x).ToList();
+
+			CollectionAssert.AreEqual(Setup.Capabilities.Select(x => x.Name).OrderBy(x => x).ToList(), partialObjects.Select(x => x.GetValue(CapabilityExposers.Name)).ToList());
+			AssertOnlyCapabilityNameIsSelected(partialObjects);
+		}
+
+		private static void AssertOnlyCapabilityNameIsSelected(IReadOnlyCollection<PartialObject<Capability>> partialObjects)
+		{
+			Assert.IsTrue(partialObjects.Count > 0, "No capabilities were returned.");
+
+			foreach (var partialObject in partialObjects)
+			{
+				Assert.IsTrue(partialObject.HasField(CapabilityExposers.Name));
+				Assert.IsFalse(partialObject.HasField(CapabilityExposers.Id), "The identifier is only returned when it is selected.");
+				Assert.IsFalse(partialObject.HasField(CapabilityExposers.IsMandatory));
+			}
+		}
+
 		private static IPartialQuery<Capability> SelectCapabilityIdAndName(IQuery<Capability> query)
 		{
 			return new PartialQuery<Capability>(query).Include(CapabilityExposers.Id).Include(CapabilityExposers.Name);
