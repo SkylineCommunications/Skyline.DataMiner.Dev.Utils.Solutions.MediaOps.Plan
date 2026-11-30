@@ -845,20 +845,12 @@ namespace RT_MediaOps.Plan.RST.Querying
 		}
 
 		[TestMethod]
-		public void ReadPartialCapacities_CustomExposer_IsEvaluatedOnFullObject()
+		public void ReadPartialCapacities_UnknownField_ThrowsBeforeReading()
 		{
-			// The objects are read in full, so any exposer of the type can be projected, also one that is unknown to the filter translator.
-			var customField = new Exposer<Capacity, string>(x => x.Name, "Unknown");
+			var unknownField = new Exposer<Capacity, string>(x => x.Name, "Unknown");
 
-			var partialQuery = new PartialQuery<Capacity>(CapacityFilter.ToQuery()).Include(CapacityExposers.Id).Include(customField);
-			var partialObjectsById = TestContext.Api.Capacities.ReadPartial(partialQuery).ToDictionary(x => x.GetValue(CapacityExposers.Id));
-
-			Assert.AreEqual(Setup.Capacities.Length, partialObjectsById.Count);
-
-			foreach (var expected in Setup.Capacities)
-			{
-				Assert.AreEqual(expected.Name, partialObjectsById[expected.Id].GetValue(customField));
-			}
+			Assert.ThrowsException<NotSupportedException>(() => TestContext.Api.Capacities.ReadPartial(new PartialQuery<Capacity>(CapacityFilter.ToQuery()).Include(unknownField)));
+			Assert.ThrowsException<NotSupportedException>(() => TestContext.Api.Capacities.ReadPartialPaged(new PartialQuery<Capacity>(CapacityFilter.ToQuery()).Include(unknownField)));
 		}
 
 		[TestMethod]

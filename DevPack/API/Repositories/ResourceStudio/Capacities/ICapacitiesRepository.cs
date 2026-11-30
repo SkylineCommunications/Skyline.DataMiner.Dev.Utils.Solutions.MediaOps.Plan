@@ -8,7 +8,7 @@
 	/// </summary>
 	/// <remarks>
 	/// Partial reads (<see cref="IPartialReadableRepository{T}.ReadPartial(IPartialQuery{T})"/>) support every
-	/// field of <see cref="CapacityExposers"/>. The capacity objects are stored as profile parameters, which can't be read partially,
+	/// field of <see cref="CapacityExposers"/>; other fields throw a <see cref="System.NotSupportedException"/> before reading. The capacity objects are stored as profile parameters, which can't be read partially,
 	/// so they are read in full and the selected fields are projected from them. A partial read therefore has no performance
 	/// gain for this repository, but keeps the API the same as for the other repositories.
 	/// Values are looked up by exposer instance, so read them with the exposers that were included in the query. The identifier
