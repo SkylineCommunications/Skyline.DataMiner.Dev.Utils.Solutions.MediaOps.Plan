@@ -90,8 +90,7 @@ namespace RT_MediaOps.Plan.Properties.Values
 		{
 			var domPartialObject = CreateDomPartialObject(
 				Guid.NewGuid(),
-				Fields(PropertyValue.PropertyID, Guid.NewGuid(), Guid.NewGuid()),
-				Fields(PropertyValue.Value, "Value 1", "Value 2"));
+				Fields(PropertyValue.PropertyID, Guid.NewGuid(), Guid.NewGuid()));
 
 			var partialCollection = CreatePartialCollection(domPartialObject, PropertySettingCollectionExposers.CustomPropertySettings.Name, PropertySettingCollectionExposers.CustomPropertySettings.Value);
 
@@ -100,7 +99,7 @@ namespace RT_MediaOps.Plan.Properties.Values
 		}
 
 		[TestMethod]
-		public void PropertySettings_AreCombinedPerSectionAndGroupedPerTypeLikeAFullRead()
+		public void PropertySettings_AreGroupedPerTypeLikeAFullRead()
 		{
 			var stringId1 = Guid.NewGuid();
 			var stringId2 = Guid.NewGuid();
@@ -110,21 +109,14 @@ namespace RT_MediaOps.Plan.Properties.Values
 			var deletedId = Guid.NewGuid();
 
 			var context = CreateContext(
-				CreateDomPartialObject(
-					Guid.NewGuid(),
-					Fields(PropertyValue.PropertyID, fileId, discreteId, stringId1, deletedId, booleanId, stringId2),
-					Fields(PropertyValue.Value, "file.txt", "Option", "First", "Deleted", "True", "Second")),
+				CreateDomPartialObject(Guid.NewGuid(), Fields(PropertyValue.PropertyID, fileId, discreteId, stringId1, deletedId, booleanId, stringId2)),
 				new StringProperty(stringId1),
 				new StringProperty(stringId2),
 				new BooleanProperty(booleanId),
 				new DiscreteProperty(discreteId),
 				new FileProperty(fileId));
 
-			Assert.IsTrue(context.CanCombinePropertyValues());
 			CollectionAssert.AreEqual(new[] { stringId1, stringId2, booleanId, discreteId, fileId }, context.GetPropertyIds().ToList(), "A setting of which the property doesn't exist is ignored.");
-			CollectionAssert.AreEqual(new[] { "First", "Second" }, context.GetStringValues().ToList());
-			CollectionAssert.AreEqual(new[] { true }, context.GetBooleanValues().ToList());
-			CollectionAssert.AreEqual(new[] { "Option" }, context.GetDiscreteValues().ToList());
 		}
 
 		[TestMethod]
@@ -138,7 +130,7 @@ namespace RT_MediaOps.Plan.Properties.Values
 				new BooleanProperty(booleanId),
 				new DiscreteProperty(discreteId));
 
-			Assert.IsTrue(context.CanCombinePropertyValues());
+			Assert.IsTrue(context.CanCombineValues());
 			CollectionAssert.AreEqual(new[] { false }, context.GetBooleanValues().ToList(), "A boolean setting without value is false.");
 			Assert.AreEqual(0, context.GetDiscreteValues().Count());
 		}
@@ -161,13 +153,31 @@ namespace RT_MediaOps.Plan.Properties.Values
 				Fields(PropertyValue.PropertyID, stringId, Guid.NewGuid()),
 				Fields(PropertyValue.Value, "String value"));
 
-			Assert.IsFalse(new PropertySettingCollectionPartialReadContext(mixed).CanCombinePropertyValues());
-			Assert.IsFalse(new PropertySettingCollectionPartialReadContext(mixed).CanCombineCustomValues());
+			Assert.IsFalse(new PropertySettingCollectionPartialReadContext(mixed).CanCombineValues());
 			Assert.IsFalse(new PropertySettingCollectionPartialReadContext(mixed).CanCombineCustomNames());
-			Assert.IsFalse(new PropertySettingCollectionPartialReadContext(missingValue).CanCombinePropertyValues());
+			Assert.IsFalse(new PropertySettingCollectionPartialReadContext(missingValue).CanCombineValues());
 
 			var exception = Assert.ThrowsException<InvalidOperationException>(() => CreatePartialCollection(mixed, PropertySettingCollectionExposers.CustomPropertySettings.Value));
 			StringAssert.Contains(exception.Message, "full property setting collection DOM instance");
+		}
+
+		[TestMethod]
+		public void PropertySettings_WithAsManyValuesAsPropertyIds_ReadTheFullInstance()
+		{
+			// Either a string setting with a value, or an unnamed custom setting with a value followed by a string setting
+			// without one: the selected fields are the same, so the values can't be matched to their setting by position.
+			var domPartialObject = CreateDomPartialObject(
+				Guid.NewGuid(),
+				Fields(PropertyValue.PropertyID, Guid.NewGuid()),
+				Fields(PropertyValue.Value, "custom value"));
+
+			Assert.IsFalse(new PropertySettingCollectionPartialReadContext(domPartialObject).CanCombineValues());
+
+			foreach (var field in new[] { PropertySettingCollectionExposers.CustomPropertySettings.Value, PropertySettingCollectionExposers.StringPropertySettings.Value })
+			{
+				var exception = Assert.ThrowsException<InvalidOperationException>(() => CreatePartialCollection(domPartialObject, field), field.fieldName);
+				StringAssert.Contains(exception.Message, "full property setting collection DOM instance");
+			}
 		}
 
 		[TestMethod]

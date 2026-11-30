@@ -13,11 +13,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	/// <summary>
 	/// Holds what is known about one property setting collection during a partial read: the selected fields of the
 	/// collection DOM instance and, when needed, the full instance and the properties its settings refer to. Every
-	/// setting is stored in its own property value section, which DOM returns as one list per field, so the values are
-	/// combined per section by position. That is only possible when the lists line up: custom settings are the
-	/// sections without a property ID (and always have a name), so the values can only be matched to their setting when
-	/// all sections are custom, when no section is custom and every setting has a value, or when no section has a
-	/// value. Otherwise the full collection DOM instance is used instead.
+	/// setting is stored in its own property value section, which DOM returns as one list per field without the sections
+	/// in which the field is empty, so the lists only line up in a few cases. A section without a property ID is a custom
+	/// setting, so the names and values belong to custom settings when no section has a property ID, and a name can only
+	/// belong to a custom setting when no section has a name. A custom setting doesn't need a name, so a value can't be
+	/// matched to its setting as soon as there are both property IDs and values. Otherwise the full collection DOM
+	/// instance is used instead.
 	/// </summary>
 	internal sealed class PropertySettingCollectionPartialReadContext : DomPartialReadContext
 	{
@@ -49,7 +50,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				return;
 			}
 
-			var propertiesById = planApi.Properties.Read(propertyIds)
+			// Read through the helper, which splits the filter so a large batch doesn't exceed the clause limit.
+			var propertiesById = Property.InstantiateProperties(planApi.DomHelpers.SlcPropertiesHelper.GetProperties(propertyIds))
 				.GroupBy(x => x.Id)
 				.ToDictionary(x => x.Key, x => x.First());
 
@@ -64,22 +66,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			return GetValues<Guid>(PropertyValue.PropertyID).Count == 0 || GetValues<string>(PropertyValue.PropertyName).Count == 0;
 		}
 
-		public bool CanCombineCustomValues()
+		public bool CanCombineValues()
 		{
-			var propertyIdCount = GetValues<Guid>(PropertyValue.PropertyID).Count;
-			var valueCount = GetValues<string>(PropertyValue.Value).Count;
-
-			return propertyIdCount == 0
-				|| valueCount == 0
-				|| (GetValues<string>(PropertyValue.PropertyName).Count == 0 && propertyIdCount == valueCount);
-		}
-
-		public bool CanCombinePropertyValues()
-		{
-			var valueCount = GetValues<string>(PropertyValue.Value).Count;
-
-			return valueCount == 0
-				|| (GetValues<string>(PropertyValue.PropertyName).Count == 0 && GetValues<Guid>(PropertyValue.PropertyID).Count == valueCount);
+			return GetValues<Guid>(PropertyValue.PropertyID).Count == 0 || GetValues<string>(PropertyValue.Value).Count == 0;
 		}
 
 		/// <summary>
@@ -108,7 +97,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				return FullInstance.PropertyValue.Where(x => !x.PropertyID.HasValue).Select(x => x.Value).Where(x => x != null).ToList();
 			}
 
-			// Only combined when all sections are custom, or when the values all belong to the settings linked to a property.
+			// Only combined when all sections are custom or none has a value.
 			return GetValues<Guid>(PropertyValue.PropertyID).Count == 0
 				? GetValues<string>(PropertyValue.Value).Where(x => x != null).ToList()
 				: new List<string>();
@@ -159,8 +148,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		}
 
 		/// <summary>
-		/// Gets the sections of the settings that refer to a property, in the order they are stored. The values are only
-		/// known when <see cref="PropertyValue.Value"/> was selected and <see cref="CanCombinePropertyValues"/> holds.
+		/// Gets the sections of the settings that refer to a property, in the order they are stored. Without the full
+		/// instance, the values are only combined (see <see cref="CanCombineValues"/>) when no section has a value.
 		/// </summary>
 		private IReadOnlyList<PropertySection> GetPropertySections()
 		{
@@ -172,11 +161,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 					.ToList();
 			}
 
-			var propertyIds = GetValues<Guid>(PropertyValue.PropertyID);
-			var values = GetValues<string>(PropertyValue.Value);
-			var valuePerSection = values.Count == propertyIds.Count;
-
-			return propertyIds.Select((id, i) => new PropertySection(id, valuePerSection ? values[i] : null)).ToList();
+			return GetValues<Guid>(PropertyValue.PropertyID).Select(id => new PropertySection(id, null)).ToList();
 		}
 
 		private sealed class PropertySection

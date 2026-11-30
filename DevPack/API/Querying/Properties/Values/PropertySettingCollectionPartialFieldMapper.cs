@@ -27,8 +27,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 			[PropertySettingCollectionExposers.CustomPropertySettings.Name.fieldName] = PartialField.Collection(x => x.GetCustomNames(), PropertyValue.PropertyID, PropertyValue.PropertyName)
 				.WithCanCombineSections(x => x.CanCombineCustomNames()),
-			[PropertySettingCollectionExposers.CustomPropertySettings.Value.fieldName] = PartialField.Collection(x => x.GetCustomValues(), PropertyValue.PropertyID, PropertyValue.PropertyName, PropertyValue.Value)
-				.WithCanCombineSections(x => x.CanCombineCustomValues()),
+			[PropertySettingCollectionExposers.CustomPropertySettings.Value.fieldName] = PartialField.Collection(x => x.GetCustomValues(), PropertyValue.PropertyID, PropertyValue.Value)
+				.WithCanCombineSections(x => x.CanCombineValues()),
 			[PropertySettingCollectionExposers.PropertySettings.PropertyId.fieldName] = PartialField.Collection(x => x.GetPropertyIds(), PropertyValue.PropertyID)
 				.WithLoad(LoadProperties),
 			[PropertySettingCollectionExposers.StringPropertySettings.Value.fieldName] = ForPropertyValues(x => x.GetStringValues()),
@@ -50,19 +50,23 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			return new PropertySettingCollectionPartialReadContext(domPartialObject);
 		}
 
-		protected override void LoadFullInstances(MediaOpsPlanApi planApi, IReadOnlyList<PropertySettingCollectionPartialReadContext> contexts)
+		protected override IReadOnlyCollection<PropertySettingCollectionPartialReadContext> LoadFullInstances(MediaOpsPlanApi planApi, IReadOnlyList<PropertySettingCollectionPartialReadContext> contexts)
 		{
 			var instancesById = planApi.DomHelpers.SlcPropertiesHelper.GetPropertyValues(contexts.Select(x => x.Id).ToList())
 				.GroupBy(x => x.ID.Id)
 				.ToDictionary(x => x.Key, x => x.First());
 
+			var loaded = new List<PropertySettingCollectionPartialReadContext>(contexts.Count);
 			foreach (var context in contexts)
 			{
 				if (instancesById.TryGetValue(context.Id, out var instance))
 				{
 					context.FullInstance = instance;
+					loaded.Add(context);
 				}
 			}
+
+			return loaded;
 		}
 
 		private static void LoadProperties(Func<MediaOpsPlanApi> getApi, IReadOnlyList<PropertySettingCollectionPartialReadContext> contexts)
@@ -71,14 +75,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		}
 
 		/// <summary>
-		/// Creates a field holding the values of the settings of one property type. The property name is selected to know
-		/// whether there are custom settings, of which the values are in the same list.
+		/// Creates a field holding the values of the settings of one property type, of which the values are in the same list
+		/// as those of the custom settings.
 		/// </summary>
 		private static PartialField ForPropertyValues<TField>(Func<PropertySettingCollectionPartialReadContext, IEnumerable<TField>> read)
 		{
-			return PartialField.Collection(read, PropertyValue.PropertyID, PropertyValue.PropertyName, PropertyValue.Value)
+			return PartialField.Collection(read, PropertyValue.PropertyID, PropertyValue.Value)
 				.WithLoad(LoadProperties)
-				.WithCanCombineSections(x => x.CanCombinePropertyValues());
+				.WithCanCombineSections(x => x.CanCombineValues());
 		}
 	}
 }
