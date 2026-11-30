@@ -2,20 +2,17 @@
 
 Common snippets for the public API in `Skyline.DataMiner.Solutions.MediaOps.Plan`.
 
-## Instantiate `MediaOpsPlanApi`
+## Obtain `IMediaOpsPlanApi`
+
+With an existing `IConnection`:
 
 ```csharp
 using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
-using Skyline.DataMiner.Net;
 
-IConnection connection = /* create or retrieve connection */;
-var api = new MediaOpsPlanApi(connection);
-
-// Or use the extension method:
-var api = engine.GetMediaOpsPlanApi(); // For automation scripts
-var api = protocol.GetMediaOpsPlanApi(); // For protocols
-var api = gqiDms.GetMediaOpsPlanApi(); // For GQI data sources
+IMediaOpsPlanApi api = connection.GetMediaOpsPlanApi();
 ```
+
+For an automation script, connector QAction, or GQI extension, use the [namespace and call for your runtime context](Getting%20Started.md#obtaining-an-api-instance).
 
 ## Access Repositories
 
@@ -592,13 +589,19 @@ var jobWithExplicitKey = new Job(new JobData { Key = "MyKey" });
 
 ## Recurring Jobs
 
-A recurring job describes a series that follows a `RecurringPattern`, and moves through `Active -> Completed`/`Active -> Cancelled`.
+A recurring job follows a `RecurringPattern`. On `2.0.X`, `RecurringJob.PropertySettings` and `RecurringJob.CustomPropertySettings` are read-only collections. Configure series-wide properties on the source job before calling `RecurringJob.FromJob`. Set the pattern, description, and node settings before `Create`.
+
+Calling `RecurringJobs.Update(...)` on a saved series always fails, even if only `Description` changed. The single-item call throws a `MediaOpsException` with `RecurringJobInvalidStateError` in its trace data.
+
+The only write operations on a saved series are `Complete` (`Active` → `Completed`), `Cancel` (`Active` → `Cancelled`), `UpdateProcessState` for the generator's status, and `Delete`.
 
 ```csharp
 using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 
-// Build a recurring job from an existing job (Start/Duration/pre-post-roll/priority/node graph are copied).
+// FromJob copies timing, priority, the node graph, and properties from the job and its nodes.
+job.AddCustomProperty(new CustomPropertySetting("Series") { Value = "Studio A" });
 var recurringJob = RecurringJob.FromJob(job);
+recurringJob.Description = "Weekly studio recording series";
 recurringJob.Pattern.RepeatType = RepeatType.Weekly;
 recurringJob.Pattern.RepeatEvery = 1;
 recurringJob.Pattern.WeekDays = WeekDays.Monday | WeekDays.Wednesday;
@@ -612,26 +615,24 @@ recurringJob = api.RecurringJobs.Create(recurringJob);
 job.RecurringJobId = recurringJob.Id;
 job = api.Jobs.Update(job);
 
-// Read / Update
+// Read the saved series.
 recurringJob = api.RecurringJobs.Read(recurringJob.Id);
-recurringJob.Description = "Weekly studio recording series";
-recurringJob = api.RecurringJobs.Update(recurringJob);
 
 // Deep-copy into a new, unsaved recurring job.
 var duplicatedRecurringJob = recurringJob.Duplicate();
+
+// Calculate occurrence dates from the pattern without creating jobs.
+var nextOccurrences = recurringJob.Pattern.CalculateOccurrencesByAmount(5, recurringJob.Start, recurringJob.TimeZone);
+
+// Reflects the state of the (external) process that keeps the series' jobs up to date with the pattern.
+recurringJob = api.RecurringJobs.UpdateProcessState(recurringJob, RecurringJobProcessState.UpdatingSeries);
 
 // Choose one terminal transition for an active recurring job.
 var completedRecurringJob = api.RecurringJobs.Complete(recurringJob);
 var cancelledRecurringJob = api.RecurringJobs.Cancel(otherActiveRecurringJob);
 
-// Reflects the state of the (external) process that keeps the series' jobs up to date with the pattern.
-recurringJob = api.RecurringJobs.UpdateProcessState(recurringJob, RecurringJobProcessState.UpdatingSeries);
-
 // Delete (no ForceDelete-style options here, unlike Job).
 api.RecurringJobs.Delete(recurringJob.Id);
-
-// Calculate occurrence dates from the pattern without creating jobs.
-var nextOccurrences = recurringJob.Pattern.CalculateOccurrencesByAmount(5, recurringJob.Start, recurringJob.TimeZone);
 ```
 
 ## NodeGraph Operations
@@ -700,7 +701,7 @@ var discreteProperty = (DiscreteProperty)api.SchedulingProperties.Create(new Dis
 }
 .SetDiscretes(new[] { "VIP client", "Rescheduled", "Standard" }));
 
-// Assign values on a job/workflow/recurring job or one of their nodes.
+// For a recurring series, assign the values on the source job before calling RecurringJob.FromJob.
 job.AddProperty(new DiscretePropertySetting(discreteProperty) { Value = "VIP client" });
 job.AddProperty(new BooleanPropertySetting(boolProperty) { Value = true });
 job.SetProperties(new[] { /* ... */ });
@@ -761,11 +762,11 @@ var relationship = api.Relationships.Create(new Relationship(new RelationshipDat
     Child = new RelationshipEndpoint(bookingType.Id, objectId: "BOOK-42") { ObjectName = "Client booking #42" },
 }));
 
-// Read / Update / Delete like any other repository object.
+// Read and delete the saved relationship.
 relationship = api.Relationships.Read(relationship.Id);
 api.Relationships.Delete(relationship.Id);
 
-// Link a job or recurring job directly to an external object.
+// Link a job directly to an external object. For a recurring job, set its endpoints before Create.
 job.AddRelationshipEndpoint(new JobRelationshipEndpoint(bookingType.Id)
 {
     ObjectId = "BOOK-42",

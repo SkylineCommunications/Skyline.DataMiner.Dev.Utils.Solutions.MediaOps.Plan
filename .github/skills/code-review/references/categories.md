@@ -1,6 +1,6 @@
 # Categories map
 
-Load for category/scoped hierarchy definitions, assignments, navigation filters or category cache/query behavior. Categories is a direct dependency; use [solution-map](solution-map.md#ownership-across-repositories) and [GitHub source retrieval](github-source.md) to resolve the actual consumed package before reading external source/tests.
+Load for scoped category hierarchies, assignments, navigation filters or category cache/query behavior. The [ownership map](solution-map.md#ownership-across-repositories) links `main` and the latest RC (currently `1.3.X`) for both the Categories DevPack and solution. Categories is a direct dependency; for a claim about the consumed package, [resolve its producing commit](github-source.md).
 
 ## Goal and ownership
 

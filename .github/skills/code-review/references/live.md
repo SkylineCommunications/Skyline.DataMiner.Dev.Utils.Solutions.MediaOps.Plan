@@ -2,7 +2,7 @@
 
 Load when a change reaches orchestration, connectivity, Live-backed dynamic inputs, VSG references or Plan/Live synchronization. Pure Plan changes do not require the full Live implementation. Use [GitHub source retrieval](github-source.md) and [repository ownership](solution-map.md#ownership-across-repositories) to match external packages/apps to producing commits.
 
-Within the Live DevPack, shorthand paths starting with `API/`, `Orchestration/`, `Mediation/`, `Take/`, or `DOM/` are under `Skyline.DataMiner.MediaOps.Live/`. Those paths are external; the Plan handlers below are local.
+For current source, compare `main` with `main`, or each repository's latest numeric RC. Both Live repositories currently use `1.2.X` for RC; see the [ownership map](solution-map.md#ownership-across-repositories) for the corresponding Plan line. Within the Live DevPack, `API/`, `Orchestration/`, `Mediation/`, `Take/`, and `DOM/` are under `Skyline.DataMiner.MediaOps.Live/`. The Plan handlers below are local.
 
 ## Ownership and search routes
 

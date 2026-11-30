@@ -3,7 +3,7 @@
 This documentation describes how to use the public API of the `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan` NuGet package, used to build custom solutions on top of the MediaOps.PLAN application.
 
 > [!NOTE]
-> The NuGet package ID (`Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan`) is not the same as the C# namespace. In code, you `using` the shorter root namespace `Skyline.DataMiner.Solutions.MediaOps.Plan` (for example `Skyline.DataMiner.Solutions.MediaOps.Plan.API`).
+> The NuGet package ID includes `.Dev.Utils.`. C# namespaces start with `Skyline.DataMiner.Solutions.MediaOps.Plan`, for example `Skyline.DataMiner.Solutions.MediaOps.Plan.API`.
 
 ## Installation
 
@@ -13,11 +13,11 @@ Add the NuGet package to your solution:
 dotnet add package Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan
 ```
 
-Depending on your project type, one of the following additional packages is also required:
+If you have an `IConnection`, no adapter is needed. To obtain the client directly from an automation script, connector QAction, or GQI context, add the matching package:
 
 - Automation scripts: `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Automation`
-- Protocols: `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Protocol`
-- GQI Ad-hoc Data Sources and custom operators: `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.GQI`
+- Connector QActions: `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Protocol`
+- GQI ad hoc data sources and custom operators: `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.GQI`
 
 > [!NOTE]
 > This library targets `.NET Framework 4.8`.
@@ -26,7 +26,7 @@ Adding the NuGet package or creating an API client does not install the DOM sche
 
 ## Entry Point
 
-The `MediaOpsPlanApi` class is the main entry point to the MediaOps.PLAN API.
+The public entry point is `IMediaOpsPlanApi`.
 
 It exposes:
 
@@ -39,29 +39,21 @@ This guide only covers the essentials of each concept. See the [Quick Reference]
 
 ### Obtaining an API Instance
 
-To obtain an instance of the `MediaOpsPlanApi` class, use the `GetMediaOpsPlanApi` extension method.
-This extension method is available for automation scripts, connectors, GQI ad-hoc data sources, and custom operators.
+Call `GetMediaOpsPlanApi()` on the context you already have. Import the extension namespace for that context:
+
+| Context | C# namespace | Call |
+| --- | --- | --- |
+| DataMiner connection (`IConnection`) | `Skyline.DataMiner.Solutions.MediaOps.Plan.API` | `connection.GetMediaOpsPlanApi()` |
+| Automation script (`Engine` or `IEngine`) | `Skyline.DataMiner.Solutions.MediaOps.Plan.Automation` | `engine.GetMediaOpsPlanApi()` |
+| Connector QAction (`SLProtocol`) | `Skyline.DataMiner.Solutions.MediaOps.Plan.Protocol` | `protocol.GetMediaOpsPlanApi()` |
+| GQI data source or operator (`GQIDMS`) | `Skyline.DataMiner.Solutions.MediaOps.Plan.GQI` | `gqiDms.GetMediaOpsPlanApi()` |
+
+For example, with an existing DataMiner connection:
 
 ```csharp
 using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 
-// Automation scripts
-var api = engine.GetMediaOpsPlanApi();
-
-// Protocols
-var api = protocol.GetMediaOpsPlanApi();
-
-// GQI ad-hoc data sources and custom operators
-var api = gqiDms.GetMediaOpsPlanApi();
-```
-
-On other places the instance can also be created starting from an `IConnection` object:
-
-```csharp
-using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
-
-IConnection connection;
-var api = new MediaOpsPlanApi(connection);
+IMediaOpsPlanApi api = connection.GetMediaOpsPlanApi();
 ```
 
 ## Core Concepts
@@ -238,7 +230,7 @@ job = api.Jobs.Update(job);
 
 ### Recurring Jobs
 
-A `RecurringJob` describes a series of jobs that repeat on a `RecurringPattern` (daily, weekly, monthly or yearly). It is a full CRUD object with its own **Active → Completed/Cancelled** lifecycle, and can be built from an existing job with `RecurringJob.FromJob`:
+A `RecurringJob` describes a series of jobs that repeat on a `RecurringPattern` (daily, weekly, monthly or yearly). On `2.0.X`, set series-wide properties on the source job. `RecurringJob.FromJob` copies the job's property settings and those of its nodes into the unsaved series:
 
 ```csharp
 using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
@@ -251,6 +243,8 @@ recurringJob.Pattern.EndDate = DateTimeOffset.UtcNow.AddMonths(3);
 
 recurringJob = api.RecurringJobs.Create(recurringJob);
 ```
+
+Set the series fields and any node settings before calling `Create`. Once the series is saved, `RecurringJobs.Update(...)` always fails with `RecurringJobInvalidStateError`. You can still complete or cancel an active series with `Complete` or `Cancel`, record the generator's status with `UpdateProcessState`, or remove the series with `Delete`.
 
 ### Generic Properties
 
@@ -289,7 +283,7 @@ job = api.Jobs.Update(job);
 
 ## Basic Usage
 
-Once you have an instance of the `MediaOpsPlanApi` class, you can start using its features.
+The examples below use `api`, the `IMediaOpsPlanApi` returned by `GetMediaOpsPlanApi()`.
 
 ### Creating Objects
 

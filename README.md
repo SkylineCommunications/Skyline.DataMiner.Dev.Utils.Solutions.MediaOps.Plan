@@ -10,11 +10,11 @@ Add the NuGet package to your solution:
 dotnet add package Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan
 ```
 
-Depending on your project type, one of the following additional packages is also required:
+If you already have an `IConnection`, the core package is sufficient. To call `GetMediaOpsPlanApi()` directly on a runtime context, add the matching adapter:
 
-- Automation scripts: `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Automation`
-- Protocols: `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Protocol`
-- GQI Ad-hoc data sources and custom operators: `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.GQI`
+- Automation scripts: [Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Automation](DevPack.Automation/README.md)
+- Connector QActions: [Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Protocol](DevPack.Protocol/README.md)
+- GQI ad hoc data sources and custom operators: [Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.GQI](DevPack.GQI/README.md)
 
 > [!NOTE]
 > This library targets `.NET Framework 4.8`.
@@ -22,8 +22,6 @@ Depending on your project type, one of the following additional packages is also
 Adding the NuGet package or creating an API client does not install the DOM schema. Deployment code calls the `InstallDomModules()` extension from `Skyline.DataMiner.Solutions.MediaOps.Plan.API` on a client created by the Plan DevPack. It reconciles only Properties, Relationships, Resource Studio, and Workflow.
 
 When deploying both schemas through the DevPacks, install People & Organizations first. See [Installing the DOM schema](Documentation/Advanced%20Topics.md#installing-the-dom-schema) for both steps and the `2.0.X` compatibility requirements.
-
-`PerformPackageInstallation` is `true`. Before tests start, QAOps installs Standard Data Model Registration, Categories, and the full Catalog-selected MediaOps Plan solution, which supplies the People & Organizations schema. The DevPack under test then reconciles the four Plan-owned modules and the test package seeds only missing fixtures. See the [QAOps setup order](QAOpsPackage/README.md#execution-and-package-contents) for the intentional overlap and `2.0.X` compatibility requirements.
 
 ## Documentation
 
@@ -46,35 +44,34 @@ External resources:
 | Trigger | Live regression | Skyline CICD and NuGet publishing |
 | --- | --- | --- |
 | PR targeting any branch | None | None |
-| Current-head PR approval targeting `main` | `MediaOps RT` | None |
-| Current-head PR approval targeting a `*.*.X` branch | `MediaOps RC` | None |
+| Current-head PR approval targeting `main`[^approval] | `MediaOps RT` | None |
+| Current-head PR approval targeting a `*.*.X` branch[^approval] | `MediaOps RC` | None |
 | Other current-head approvals | None | None |
 | Manual run | The `target_env` input | None |
+| Sunday at 01:00 UTC: latest `main` commit | `MediaOps RT` | None |
+| Sunday at 01:00 UTC: latest commit on the highest numeric `<major>.<minor>.X` branch (currently `2.0.X`) | `MediaOps RC` | None |
 | Push to `main` or `*.*.X`, including a merge | None | Skyline CICD build only |
 | Push of a prerelease tag containing `-alpha` | None | Skyline CICD, followed by GitHub Packages publish |
-| Push of another prerelease tag | `MediaOps RC` | Skyline CICD builds and publishes the release to the GitHub Packages after regression passes |
-| Push of a stable release tag | `MediaOps RC` | Skyline CICD builds and publishes the release to the nuget.org after regression passes |
+| Push of another prerelease tag | `MediaOps RC` | Skyline CICD builds and publishes to GitHub Packages after regression passes |
+| Push of a stable release tag[^stable-tag] | `MediaOps RC` | Skyline CICD builds and publishes to nuget.org after regression passes |
+
+[^approval]: Regression requires a non-draft PR from this repository and an approval for its current head commit. The selected backend rechecks the head, target branch, and approval before submitting or deploying the package.
+
+[^stable-tag]: The tagged commit must be contained in the matching `<major>.<minor>.X` branch. It can be the branch head or an earlier commit on that branch.
+
+[Plan Weekly](.github/workflows/Plan-Weekly.yml) runs on the default branch (`main`) and dispatches Plan CICD separately on each target branch. Each run builds and tests its own commit. Check the two **Plan CICD** runs for test results; the weekly workflow reports whether each dispatch succeeded.
 
 The [Internal DataMiner CICD NuGet Solution workflow](.github/workflows/private-dataminer-cicd-internalnugetsolution.yml) runs separately for branch pushes, PRs, and manual runs.
 
 ## Regression testing
 
-Regression tests use C# and MSTest. The same test suite runs in simulation for unit tests and against a real DataMiner System with MediaOps Plan deployed for integration tests.
-
-The repository contains two test projects:
+The repository has one runnable C# MSTest suite. CI runs it in simulation for unit tests and against a real DataMiner System with MediaOps Plan deployed for integration tests.
 
 | Project | Purpose |
 | --- | --- |
 | [DevPack.Tests](./DevPack.Tests) | API and integration tests for properties, resources and resource pools, jobs, workflows, recurring jobs, relationships, querying, and orchestration. |
-| [DevPack.UnitTesting](./DevPack.UnitTesting) | In-memory DataMiner simulation and test helpers. |
-
-## Test results
-
-[View QAOps results](https://qaops-skyline.on.dataminer.services/app/8f36715b-d50d-4463-9d2d-c38170929ee4/Configurations) for the configuration selected by `QAOPS_CONFIGURATION_ID`, or check the `qaops-results` JSON artifact when available.
-
-For legacy CI runs, inspect the **Legacy Integration Tests** job logs and the `legacy-results` TRX artifact when available. The required **Integration Tests** summary identifies the selected backend, target, source SHA, package version, and backend results.
-
-`ElementResourceImport`, `FunctionResourceWithElementLinkImport`, and `HappyPathCrud_ElementLink` report **Inconclusive** when the `Generic Camera` connector is absent on QAOps or in a legacy `MediaOps RC` run. A missing connector fails these tests on legacy `MediaOps RT` and other legacy targets. If the connector is present, the tests run normally.
+| [DevPack.UnitTesting](./DevPack.UnitTesting) | Support library used by `DevPack.Tests` for the in-memory DataMiner connection, stores, and test helpers. It is not a second test suite. |
+| [QAOpsPackage](./QAOpsPackage/README.md) | Packages the suite for QAOps or builds the installer used by the legacy workflow. |
 
 ### CI execution
 
@@ -111,6 +108,25 @@ Configure the deploy and test jobs in **Plan Regression** as follows:
 | Repository/organization secret | `SKYLINE__SDK__DATAMINERTOKEN` | Deploy job: Catalog dependency downloads during the package build. |
 
 The test job sets `CRED_PREFIX=DATAMINER` and `MEDIAOPS_PLAN_USE_REAL_DMA=true`. It sets `MEDIAOPS_PLAN_LEGACY_RC_RUN=true` only for `MediaOps RC`.
+
+### Test results
+
+The **Integration Tests** job summary identifies the backend, target environment, source SHA, package version, and both backend outcomes. The selected backend must succeed; the other is skipped.
+
+- **QAOps:** [View QAOps results](https://qaops-skyline.on.dataminer.services/app/8f36715b-d50d-4463-9d2d-c38170929ee4/Configurations) for `QAOPS_CONFIGURATION_ID`, or download the `qaops-results` JSON artifact.
+- **Legacy:** inspect the **Legacy Integration Tests** job logs or download the `legacy-results` TRX artifact. Both backends retain their artifact for 14 days when results are available.
+
+`ElementResourceImport`, `FunctionResourceWithElementLinkImport`, and `HappyPathCrud_ElementLink` report **Inconclusive** when the `Generic Camera` connector is absent on QAOps or in a legacy `MediaOps RC` run. A missing connector fails these tests on legacy `MediaOps RT` and other legacy targets. If the connector is present, the tests run normally.
+
+Local results are stored at the repository root unless `-ResultsRoot` overrides it:
+
+```text
+TestResults\<yyyyMMdd-HHmmss-fff>-<pid>[-<name>]\
+```
+
+Completed sessions contain `run.json`, a copy of the runsettings file (`test.runsettings`), `iterations.csv`, `test-results.csv`, `summary.csv`, and `class-summary.csv`. A build also produces `build.log`. Each `iteration-0001`-style subfolder contains `console.log` and `results.trx`; `-Diagnostics` adds `vstest.log`.
+
+Summary durations are summed or averaged test durations, not parallel wall-clock time. Use `run.json` and `iterations.csv` for elapsed session and iteration times.
 
 ## Local test setup
 
@@ -178,20 +194,16 @@ The [test runner](./DevPack.Tests/Run-Tests.ps1) supports:
 | `-SettingsPath ".\DevPack.Tests.runsettings"` | Select a runsettings file; this repository-level file is the default. |
 | `-Diagnostics` | Add VSTest runner diagnostics, not DataMiner API-call tracing. |
 
-`-Hours` and `-Until` are mutually exclusive. An active iteration finishes normally when the time limit is reached.
+`-Hours` and `-Until` are mutually exclusive. A time limit repeats tests until the deadline unless an explicit `-Executions` limit is reached first. An active iteration finishes normally when the time limit is reached.
 
-Local results are stored at the repository root unless `-ResultsRoot` overrides it:
-
-```text
-TestResults\<yyyyMMdd-HHmmss-fff>-<pid>[-<name>]\
-```
+The runner builds once unless `-NoBuild` is supplied. Test failures are recorded without stopping subsequent iterations; the final exit code is nonzero if any iteration fails. See [Test results](#test-results) for the session files.
 
 ## Adding or maintaining tests
 
 Use the [QAOps package reference](./QAOpsPackage/README.md) for package contents, CI execution, and cleanup expectations.
 
 - Reuse existing test classes and the shared [test context](./DevPack.Tests/RegressionTests/TestContextManager.cs) and [object creator](./DevPack.Tests/RegressionTests/TestObjectCreator.cs).
-- Keep test data isolated because eight method-level workers can run concurrently.
+- Keep test data isolated: the suite defaults to eight method-level workers, and legacy CI uses two.
 - Dispose the object creator through the existing cleanup patterns so tracked objects are removed. Cleanup is best-effort: failed delete or deprecate operations can leave test data behind.
-- Cover behavior in simulation where supported, and use QAOps for validation that requires a real DataMiner Agent.
+- Cover behavior in simulation where supported. Use the selected integration backend to validate behavior that requires a real DataMiner Agent.
 - When adding or removing tests, verify discovery in the QAOps package.
