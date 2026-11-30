@@ -6,7 +6,7 @@ Load before using another repository's implementation, tests or documentation. T
 
 Use the GitHub MCP tools available in the review session to retrieve PR metadata/history and external source. Do not assume that reading a Markdown hyperlink retrieves its target, or that review inherits developer checkouts, local credentials or local MCP servers.
 
-The built-in GitHub MCP server's default token is scoped to the current repository. Wider access requires repository-side configuration described in [the maintainer setup guide](../../../COPILOT-REVIEW-SETUP.md). A listed server or successful current-repository read does not establish cross-repository access.
+The built-in GitHub MCP server's default token is scoped to the current repository. To verify cross-repository access, read the required path in the named repository using the hosted review session. A successful read of this DevPack does not establish access to the Plan solution.
 
 Discover available tools and follow their schemas. Use relevant repository, pull-request and Actions read tools explicitly. Do not ask a reviewer to paste a token into a PR or commit credentials. A denied read is a verification limitation, not a defect in the changed code.
 
@@ -15,6 +15,8 @@ This repository is public. Read-only credentials still expose source to the revi
 ## Local changes are not external dependencies
 
 Review this repository's implementation/tests at the PR base/head. It is the producer of the Plan API being changed; an older released Plan package is not a substitute for that diff.
+
+For current development, use `main` for the main line or the highest numeric `<major>.<minor>.X` branch for RC in each repository. See the [reference branch table](solution-map.md#ownership-across-repositories). Resolve the chosen branch head to a SHA once and use that SHA for related reads.
 
 For an external consumer, identify the supported/relevant application or package release and the Plan version it actually consumes. Its released code can establish existing compatibility expectations, but it does not automatically implement an explicitly coordinated future contract. Distinguish those cases and record any missing consumer-version evidence.
 
@@ -37,7 +39,7 @@ Package-feed access is separate from repository access. A GitHub source-reading 
 
 ## Retrieve source at that commit
 
-Use the repository name and path from the domain maps, replacing any navigation snapshot revision with the commit resolved above.
+Use the repository name and path from the domain maps, replacing the navigation branch with the commit resolved for the question.
 
 - For `get_file_contents`, supply `owner`, `repo`, `path`, and the resolved full commit in **`sha`**. That selector takes precedence over `ref`; do not pass a stale SHA alongside a new tag. If the available tool schema differs, use its documented exact-commit selector and verify the returned revision.
 - Enumerate directories or the repository tree at the same commit to find callers/tests. Follow pagination and truncation indicators. A partial listing does not prove a file/test is absent.

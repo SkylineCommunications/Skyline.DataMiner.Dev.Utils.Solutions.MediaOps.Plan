@@ -4,7 +4,7 @@ This project builds a **DataMiner QAOps Test Package** (`.dmtest`) for `Skyline.
 
 ## What this package tests
 
-When this package runs in QAOps, it executes the complete harvested `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Tests` MSTest assembly. CI uses the same suite for simulated **Unit Tests** and real-Agent **Integration Tests**.
+QAOps executes the harvested [DevPack.Tests](../DevPack.Tests/) MSTest assembly. CI runs the same suite in simulation for **Unit Tests** and with a real-Agent connection for **Integration Tests**. [DevPack.UnitTesting](../DevPack.UnitTesting/) is its simulation support library.
 
 The integration tests cover the MediaOps Plan API against a real DataMiner System, including:
 
@@ -29,14 +29,14 @@ The QAOps target must run DataMiner 10.6.11 or later. For a local build, store a
 
 **Intentional overlap for now:** QAOps reconciles the Plan schemas after the full solution has already installed them. The fixture checks are fallbacks and skip entries that the solution already seeded. Keep this redundancy until provisioning ownership is clarified. These tests exercise the source-built DevPack on top of a full solution deployment, not a fresh DevPack-only installation.
 
-Test initialization and reconnects do not run this setup.
+Test initialization and reconnects do not run this setup. Select a solution release and target compatible with the source branch: the `2.0.X` schema does not declare Flow Rules and can soft-delete fields from a newer schema during reconciliation.
 
 This package currently contains:
 
 - the Standard Data Model Registration, Categories, and MediaOps Plan packages declared in [`PackageContent/CatalogReferences.xml`](PackageContent/CatalogReferences.xml)
 - `Scripts/Install.xml` and its dependencies in `Scripts/InstallDependencies`, including the Plan DevPack built from this checkout
 - the harvested build output of `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Tests`, including the library built from the checked-out source
-- the QAOps pipeline scripts in `TestPackagePipeline`
+- the [QAOps pipeline scripts](TestPackageContent/TestPackagePipeline/)
 
 Visual Studio references the Plan DevPack project directly, and the solution builds the test project before the package. The install script compiles before it can install the embedded prerequisites. Because the SDK normally omits solution-library NuGet DLLs from `Scripts/InstallDependencies`, the package build stages the required DLLs from the active DevPack build and bundles them as direct assembly references.
 
@@ -44,7 +44,12 @@ Visual Studio references the Plan DevPack project directly, and the solution bui
 
 [`Plan-CICD.yml`](../.github/workflows/Plan-CICD.yml) runs validation, builds `MediaOps Plan.UnitTests.slnf` with MSBuild, and runs the complete simulated suite with VSTest. This unit build harvests test output into the runner's temporary directory to avoid Windows path-length limits.
 
-When `USE_QAOPS=true` and [integration is required](../README.md#triggers-and-job-order), the workflow restores the test project before building `QAOpsPackage.csproj` with a tag-derived or run-specific version. It revalidates the current PR head and target for approval-triggered runs, submits that exact `.dmtest` with `dataminer-qaops test-run-and-wait`, and uploads the QAOps results JSON. See [QAOps configuration](../README.md#qaops-configuration) and [Legacy configuration](../README.md#legacy-configuration) for setup of both paths.
+When [integration is required](../README.md#triggers-and-job-order), `USE_QAOPS` selects one backend:
+
+- `true`: build the `.dmtest` and submit it with `dataminer-qaops test-run-and-wait`. The QAOps Bridge runs the harvested suite. See [QAOps configuration](../README.md#qaops-configuration).
+- `false`: [Plan Regression](../.github/workflows/Plan-Regression.yml) builds the `.dmapp`, uploads it to the volatile Catalog, deploys it, and runs the same test DLL from Windows via SLNet. The QAOps PowerShell pipeline is not used. See [Legacy configuration](../README.md#legacy-configuration).
+
+Both paths hold the target's queue until the tests finish. The Sunday 01:00 UTC runs use `main` on `MediaOps RT` and the latest numeric RC branch on `MediaOps RC`. Open the **Plan CICD** run for the branch and use its [test results](../README.md#test-results) to identify the tested SHA and backend.
 
 ## What gets cleaned up after the run
 

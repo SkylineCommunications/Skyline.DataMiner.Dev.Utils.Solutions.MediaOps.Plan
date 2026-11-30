@@ -5,7 +5,7 @@ description: >-
   completely in the first invocation, with concise findings, strict test coverage
   and delta-only follow-ups. Use for every PR review: public C# API, repositories,
   validation, persistence, querying, Automation/GQI/Protocol adapters, dependencies,
-  NuGet packaging, simulation, and QAOps tests.
+   NuGet packaging, simulated tests, and QAOps or legacy integration runs.
 ---
 
 # MediaOps Plan DevPack code review
@@ -33,7 +33,7 @@ Load additional references according to the changed execution path:
 | Public API compatibility, NuGet contents, DOM mapping, dependency versions, CI or test discovery | [Packaging and CI](references/packaging-and-ci.md) |
 | Any external repository source, dependency tests, or linked documentation | [GitHub source retrieval](references/github-source.md): MCP access and exact-version resolution |
 
-These maps guide source reading. Follow changed behavior across boundaries; a package reference alone does not require reviewing every domain it exposes. This repository owns the Plan API, not the application solution. Review local implementation/tests at the PR base/head; resolve versions separately for external dependencies and consumers.
+Review local implementation and tests at the PR base/head. For current cross-repository comparisons, choose the main or RC column in the [ownership map](references/solution-map.md#ownership-across-repositories). Follow only the domains reached by the change. When assessing an installed or published version, resolve that version separately for each dependency and consumer.
 
 ## First-review completion gate
 

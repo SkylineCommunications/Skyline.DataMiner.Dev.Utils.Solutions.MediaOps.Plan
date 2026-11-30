@@ -30,6 +30,7 @@ For public contract changes, check source/binary compatibility, overload/default
 - A resource's availability is shared across pools containing it. Concurrency, quantitative capacity and qualitative capability constraints serve different purposes.
 - Time-dependent capabilities constrain overlapping bookings. Validate the API's actual overlap/time-window behavior rather than infer a contract from a dropdown list.
 - Configurations supply runtime values; properties supply metadata. Neither automatically establishes an eligibility requirement.
+- On the main line, resource pool flow rules govern graph connections. Follow [Flow Rules](../../../../Documentation/Advanced%20Topics.md#flow-rules) from the pool to the graph save and validation paths. The `2.0.X` schema has no Flow Rules; use the [RC DevPack reference](solution-map.md#ownership-across-repositories) for changes targeting that line.
 - Linked pools can create related nodes manually or automatically. Inspect the selection policy and no-eligible-resource behavior before assuming every linked pool must resolve immediately.
 - Externally managed resources/pools can belong to PNO. For ownership/edit restrictions, load [PNO](people-and-organizations.md).
 - DOM-to-core synchronization can distinguish differences, blockers and applicable actions. Trace report generation separately from mutation, including partial-success results for bulk operations.
@@ -66,6 +67,7 @@ Start in `DevPack/API/Objects/Workflow/`, corresponding `Repositories/Workflow/`
 - Draft persistence, tentative validation/reservation, confirmation and automatic assignment are separate steps. A handled availability failure can intentionally leave a saved Draft job; read the typed exception and save sequence.
 - Bulk operations can partially succeed. Inspect successful/unsuccessful IDs and typed trace data instead of assuming all-or-nothing behavior or parsing error strings.
 - Recurrence includes occurrence generation, repeat invocation/idempotency, series relationships and future-job cancellation. Separate API behavior from the external generator script's responsibility.
+- For recurring-job properties, trace `RecurringJob.FromJob`, series creation, and `Job.FromRecurringJob` in [RecurringJobPropertyTests](../../../../DevPack.Tests/Workflow/RecurringJobs/RecurringJobPropertyTests.cs). A saved series rejects every `RecurringJobs.Update(...)` call, including a description-only edit; see `UpdateExistingRecurringJobIsBlocked` in [BasicTests](../../../../DevPack.Tests/Workflow/RecurringJobs/BasicTests.cs).
 - Job information/nodes/timing can update DOM, core reservations, lightweight query data and Live configuration. Inspect all representations reached by the changed path, not every representation for every change.
 
 ## Configuration and shared contracts

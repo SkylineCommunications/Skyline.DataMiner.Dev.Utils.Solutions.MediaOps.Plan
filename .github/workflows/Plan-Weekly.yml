@@ -1,0 +1,38 @@
+name: Plan Weekly
+
+on:
+  schedule:
+    - cron: '0 1 * * 0'
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  dispatch:
+    name: Dispatch ${{ matrix.target_env }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        target_env: [MediaOps RT, MediaOps RC]
+    steps:
+      - name: Dispatch Plan CICD on the target branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_ENV: ${{ matrix.target_env }}
+        run: |
+          ref=main
+          if [[ "$TARGET_ENV" == 'MediaOps RC' ]]; then
+            ref=$(gh api --paginate "repos/$GITHUB_REPOSITORY/branches?per_page=100" --jq '.[].name' |
+              awk '/^[0-9]+\.[0-9]+\.X$/' | sort -V | tail -n 1)
+            if [[ -z "$ref" ]]; then
+              echo '::error::No <major>.<minor>.X release branch found for MediaOps RC.'
+              exit 1
+            fi
+          fi
+
+          echo "Dispatching Plan CICD on $ref for $TARGET_ENV"
+          gh workflow run Plan-CICD.yml --repo "$GITHUB_REPOSITORY" --ref "$ref" -f "target_env=$TARGET_ENV"
