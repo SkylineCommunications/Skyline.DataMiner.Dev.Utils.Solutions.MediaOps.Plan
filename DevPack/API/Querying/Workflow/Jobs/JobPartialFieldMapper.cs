@@ -93,13 +93,24 @@
 		private static PartialField Orchestration<TField>(Func<JobPartialReadContext.OrchestrationValues, IEnumerable<TField>> read)
 		{
 			return PartialField.Collection(x => read(x.Orchestration), SlcWorkflowIds.Sections.JobExecution.JobConfiguration)
-				.WithLoad((getApi, contexts) => JobPartialReadContext.LoadOrchestration(getApi(), contexts));
+				.WithLoad(LoadOrchestration);
 		}
 
 		private static PartialField Properties<TField>(Func<JobPartialReadContext, IEnumerable<TField>> read)
 		{
 			return PartialField.Collection(read)
-				.WithLoad((getApi, contexts) => JobPartialReadContext.LoadProperties(getApi(), contexts));
+				.WithLoad(LoadProperties);
+		}
+
+		// Shared non-generic loaders, so fields of different value types share one delegate and are loaded only once.
+		private static void LoadOrchestration(Func<MediaOpsPlanApi> getApi, IReadOnlyList<JobPartialReadContext> contexts)
+		{
+			JobPartialReadContext.LoadOrchestration(getApi(), contexts);
+		}
+
+		private static void LoadProperties(Func<MediaOpsPlanApi> getApi, IReadOnlyList<JobPartialReadContext> contexts)
+		{
+			JobPartialReadContext.LoadProperties(getApi(), contexts);
 		}
 
 		private static TimeSpan ReadDuration(DomPartialObject partialObject)

@@ -10,6 +10,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API.Querying;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Extensions;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.Core;
+	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcProperties;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcWorkflow;
 
 	using DomPartialObject = Skyline.DataMiner.Net.Apps.ManagerStore.Select.PartialObject<Skyline.DataMiner.Net.Apps.DataMinerObjectModel.DomInstance, Skyline.DataMiner.Net.Apps.DataMinerObjectModel.DomInstanceId>;
@@ -84,7 +85,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 		/// <summary>
 		/// Reads the property settings of the jobs in a single batch, the same way <see cref="PropertySettingsContext"/>
-		/// does for a single job: the settings of the job itself are stored in the collection without a sub ID.
+		/// and <see cref="PropertySettingCollection"/> do for a single job: the settings of the job itself are stored in
+		/// the collection without a sub ID, and are grouped per property type. The property definitions of all jobs are
+		/// read at once.
 		/// </summary>
 		public static void LoadProperties(MediaOpsPlanApi planApi, IReadOnlyCollection<JobPartialReadContext> contexts)
 		{
@@ -96,23 +99,75 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			var filter = new ANDFilterElement<PropertySettingCollection>(
 				PropertySettingCollectionExposers.Scope.Equal(PropertySettingsContext.MediaOpsScope),
 				new ORFilterElement<PropertySettingCollection>(contexts.Select(x => PropertySettingCollectionExposers.LinkedObjectId.Equal(x.Id.ToString())).ToArray()));
+			var domFilter = new PropertySettingCollectionFilterTranslator().TranslateFilter(filter);
 
-			var ownerCollections = new Dictionary<string, PropertySettingCollection>(StringComparer.OrdinalIgnoreCase);
-			foreach (var collection in planApi.PropertySettingCollections.Read(filter))
+			var ownerInstances = new Dictionary<string, PropertyValuesInstance>(StringComparer.OrdinalIgnoreCase);
+			foreach (var instance in planApi.DomHelpers.SlcPropertiesHelper.GetPropertyValues(domFilter))
 			{
-				if (collection.LinkedObjectId != null && String.IsNullOrEmpty(collection.SubId))
+				var info = instance.PropertyValueInfo;
+				if (info.LinkedObjectID != null && String.IsNullOrEmpty(info.SubID))
 				{
-					ownerCollections[collection.LinkedObjectId] = collection;
+					ownerInstances[info.LinkedObjectID] = instance;
 				}
 			}
+
+			var propertyIds = ownerInstances.Values
+				.SelectMany(x => x.PropertyValue)
+				.Where(x => x.PropertyID.HasValue)
+				.Select(x => x.PropertyID.Value)
+				.Distinct()
+				.ToList();
+
+			var propertiesById = propertyIds.Count == 0
+				? new Dictionary<Guid, Property>()
+				: planApi.Properties.Read(propertyIds).ToDictionary(x => x.Id);
 
 			foreach (var context in contexts)
 			{
-				if (ownerCollections.TryGetValue(context.Id.ToString(), out var collection))
+				if (ownerInstances.TryGetValue(context.Id.ToString(), out var instance))
 				{
-					context.PropertyIds = collection.PropertySettings.Select(x => x.Id).ToList();
+					context.PropertyIds = GetPropertyIds(instance.PropertyValue, propertiesById);
 				}
 			}
+		}
+
+		/// <summary>
+		/// Gets the IDs of the property settings in the order of <see cref="PropertySettingCollection.PropertySettings"/>:
+		/// string, boolean, discrete and file settings. Custom settings and settings of unknown properties are skipped.
+		/// </summary>
+		internal static IReadOnlyList<Guid> GetPropertyIds(IEnumerable<PropertyValueSection> sections, IReadOnlyDictionary<Guid, Property> propertiesById)
+		{
+			var stringIds = new List<Guid>();
+			var booleanIds = new List<Guid>();
+			var discreteIds = new List<Guid>();
+			var fileIds = new List<Guid>();
+
+			foreach (var section in sections)
+			{
+				if (!section.PropertyID.HasValue || !propertiesById.TryGetValue(section.PropertyID.Value, out var property))
+				{
+					continue;
+				}
+
+				if (property is StringProperty)
+				{
+					stringIds.Add(section.PropertyID.Value);
+				}
+				else if (property is BooleanProperty)
+				{
+					booleanIds.Add(section.PropertyID.Value);
+				}
+				else if (property is DiscreteProperty)
+				{
+					discreteIds.Add(section.PropertyID.Value);
+				}
+				else if (property is FileProperty)
+				{
+					fileIds.Add(section.PropertyID.Value);
+				}
+			}
+
+			return stringIds.Concat(booleanIds).Concat(discreteIds).Concat(fileIds).ToList();
 		}
 
 		public bool CanCombineNodeReferences()
@@ -310,9 +365,10 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 					if (parameter.IsCapability())
 					{
 						values.CapabilityIds.Add(section.ProfileParameterId);
-						if (section.StringValue != null)
+						var discrete = GetCapabilityDiscrete(section.StringValue);
+						if (discrete != null)
 						{
-							values.CapabilityDiscretes.Add(section.StringValue);
+							values.CapabilityDiscretes.Add(discrete);
 						}
 					}
 					else if (parameter.IsCapacity())
@@ -344,6 +400,17 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				values.ConfigurationIds.AddRange(textConfigurations.Concat(numberConfigurations).Concat(discreteTextConfigurations).Concat(discreteNumberConfigurations));
 
 				return values;
+			}
+
+			// Same normalization as WorkflowCapabilitySetting: of multiple discretes, only the first one is used.
+			private static string GetCapabilityDiscrete(string value)
+			{
+				if (String.IsNullOrEmpty(value) || !value.Contains(';'))
+				{
+					return value;
+				}
+
+				return value.Split(new[] { ";" }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
 			}
 		}
 

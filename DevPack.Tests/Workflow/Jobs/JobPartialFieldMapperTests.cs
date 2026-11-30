@@ -8,12 +8,15 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.Apps.ManagerStore.Select;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
+	using Skyline.DataMiner.Net.Profiles;
 	using Skyline.DataMiner.Net.Sections;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcWorkflow;
 
+	using DomConfigurationInstance = Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcWorkflow.ConfigurationInstance;
 	using JobInfo = Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcWorkflow.SlcWorkflowIds.Sections.JobInfo;
 	using Nodetype = Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcWorkflow.SlcWorkflowIds.Enums.Nodetype;
+	using Parameter = Skyline.DataMiner.Net.Profiles.Parameter;
 
 	[TestClass]
 	public sealed class JobPartialFieldMapperTests
@@ -223,6 +226,54 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			Assert.AreEqual(0, partialJob.GetValues(JobExposers.Errors.Code).Count());
 			Assert.AreEqual(0, partialJob.GetValues(JobExposers.Resources).Count());
 			Assert.AreEqual(0, partialJob.GetValues(JobExposers.Nodes.ConfigurationState).Count());
+		}
+
+		[TestMethod]
+		public void OrchestrationValues_InterleavedParameterTypes_AreGroupedLikeAFullRead()
+		{
+			var capabilityA = CreateParameter(ProfileParameterCategory.Capability, Parameter.ParameterType.Discrete, InterpreteType.TypeEnum.String, InterpreteType.RawTypeEnum.Other);
+			var capabilityB = CreateParameter(ProfileParameterCategory.Capability, Parameter.ParameterType.Discrete, InterpreteType.TypeEnum.String, InterpreteType.RawTypeEnum.Other);
+			var numberCapacity = CreateParameter(ProfileParameterCategory.Capacity, Parameter.ParameterType.Number);
+			var rangeCapacity = CreateParameter(ProfileParameterCategory.Capacity, Parameter.ParameterType.Range);
+			var text = CreateParameter(ProfileParameterCategory.Configuration, Parameter.ParameterType.Text);
+			var number = CreateParameter(ProfileParameterCategory.Configuration, Parameter.ParameterType.Number);
+			var discreteText = CreateParameter(ProfileParameterCategory.Configuration, Parameter.ParameterType.Discrete, InterpreteType.TypeEnum.String, InterpreteType.RawTypeEnum.Other);
+			var discreteNumber = CreateParameter(ProfileParameterCategory.Configuration, Parameter.ParameterType.Discrete, InterpreteType.TypeEnum.Double, InterpreteType.RawTypeEnum.NumericText);
+			var missingId = Guid.NewGuid();
+
+			var configuration = new DomConfigurationInstance();
+			AddParameterValue(configuration, discreteNumber.ID);
+			AddParameterValue(configuration, rangeCapacity.ID);
+			AddParameterValue(configuration, capabilityA.ID, "USA;Belgium");
+			AddParameterValue(configuration, discreteText.ID);
+			AddParameterValue(configuration, missingId);
+			AddParameterValue(configuration, number.ID);
+			AddParameterValue(configuration, numberCapacity.ID);
+			AddParameterValue(configuration, capabilityB.ID, ";HD");
+			AddParameterValue(configuration, text.ID);
+
+			var parametersById = new[] { capabilityA, capabilityB, numberCapacity, rangeCapacity, text, number, discreteText, discreteNumber }.ToDictionary(x => x.ID);
+			var values = JobPartialReadContext.OrchestrationValues.Create(configuration, parametersById);
+
+			CollectionAssert.AreEqual(new[] { capabilityA.ID, capabilityB.ID }, values.CapabilityIds);
+			CollectionAssert.AreEqual(new[] { "USA", "HD" }, values.CapabilityDiscretes);
+			CollectionAssert.AreEqual(new[] { numberCapacity.ID, rangeCapacity.ID }, values.CapacityIds);
+			CollectionAssert.AreEqual(new[] { text.ID, number.ID, discreteText.ID, discreteNumber.ID }, values.ConfigurationIds);
+		}
+
+		private static Parameter CreateParameter(ProfileParameterCategory category, Parameter.ParameterType type, InterpreteType.TypeEnum interpreteType = InterpreteType.TypeEnum.Undefined, InterpreteType.RawTypeEnum rawType = InterpreteType.RawTypeEnum.Undefined)
+		{
+			return new Parameter(Guid.NewGuid())
+			{
+				Categories = category,
+				Type = type,
+				InterpreteType = new InterpreteType { Type = interpreteType, RawType = rawType },
+			};
+		}
+
+		private static void AddParameterValue(DomConfigurationInstance configuration, Guid parameterId, string? value = null)
+		{
+			configuration.ProfileParameterValues.Add(new ProfileParameterValuesSection { ProfileParameterId = parameterId, StringValue = value });
 		}
 
 		private static Skyline.DataMiner.SDM.PartialObject<Job> CreatePartialJob(PartialObject<DomInstance, DomInstanceId> domPartialObject, params FieldExposer[] fields)
