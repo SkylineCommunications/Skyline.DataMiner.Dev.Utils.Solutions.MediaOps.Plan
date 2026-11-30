@@ -4,8 +4,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	using System.Collections.Generic;
 	using System.Linq;
 
-	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
-	using Skyline.DataMiner.Net.Sections;
+	using Skyline.DataMiner.Solutions.MediaOps.Plan.API.Querying;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Extensions;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcResource_Studio;
 
@@ -21,16 +20,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	/// the lists don't line up (e.g. a field that isn't filled in on every section), the full resource pool DOM instance
 	/// is used instead.
 	/// </summary>
-	internal sealed class ResourcePoolPartialReadContext
+	internal sealed class ResourcePoolPartialReadContext : DomPartialReadContext
 	{
 		public ResourcePoolPartialReadContext(DomPartialObject partialObject)
+			: base(partialObject)
 		{
-			PartialObject = partialObject ?? throw new ArgumentNullException(nameof(partialObject));
 		}
-
-		public DomPartialObject PartialObject { get; }
-
-		public Guid ResourcePoolId => PartialObject.Id.Id;
 
 		/// <summary>
 		/// Gets or sets the full resource pool DOM instance, only read when the selected multi-section values can't be combined.
@@ -127,9 +122,5 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				: ResourceSelectionType.Manual;
 		}
 
-		private List<T> GetValues<T>(FieldDescriptorID descriptor)
-		{
-			return PartialObject.TryGetValues<T>(descriptor, out var values) && values != null ? values : new List<T>();
-		}
 	}
 }

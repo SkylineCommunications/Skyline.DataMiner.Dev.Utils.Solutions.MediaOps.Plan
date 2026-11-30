@@ -23,7 +23,7 @@ namespace RT_MediaOps.Plan.RST.ResourcePools
 		[TestMethod]
 		public void CreateSelectedFields_SelectsEachDomFieldOnce()
 		{
-			var selectedFields = ResourcePoolPartialFieldMapper.CreateSelectedFields(new FieldExposer[] { ResourcePoolExposers.IconImage, ResourcePoolExposers.HasIconImage, ResourcePoolExposers.Name });
+			var selectedFields = ResourcePoolPartialFieldMapper.Instance.CreateSelectedFields(new FieldExposer[] { ResourcePoolExposers.IconImage, ResourcePoolExposers.HasIconImage, ResourcePoolExposers.Name });
 
 			CollectionAssert.AreEquivalent(
 				new[] { FieldName(ResourcePoolOther.IconImage), FieldName(ResourcePoolInfo.Name) },
@@ -33,8 +33,8 @@ namespace RT_MediaOps.Plan.RST.ResourcePools
 		[TestMethod]
 		public void CreateSelectedFields_StateOrOnlyId_SelectsStatus()
 		{
-			CollectionAssert.AreEqual(new[] { "StatusId" }, ResourcePoolPartialFieldMapper.CreateSelectedFields(new[] { ResourcePoolExposers.State }).Fields.Select(x => x.FieldName).ToList());
-			CollectionAssert.AreEqual(new[] { "StatusId" }, ResourcePoolPartialFieldMapper.CreateSelectedFields(new[] { ResourcePoolExposers.Id }).Fields.Select(x => x.FieldName).ToList());
+			CollectionAssert.AreEqual(new[] { "StatusId" }, ResourcePoolPartialFieldMapper.Instance.CreateSelectedFields(new[] { ResourcePoolExposers.State }).Fields.Select(x => x.FieldName).ToList());
+			CollectionAssert.AreEqual(new[] { "StatusId" }, ResourcePoolPartialFieldMapper.Instance.CreateSelectedFields(new[] { ResourcePoolExposers.Id }).Fields.Select(x => x.FieldName).ToList());
 		}
 
 		[TestMethod]
@@ -42,8 +42,8 @@ namespace RT_MediaOps.Plan.RST.ResourcePools
 		{
 			var unknownField = new Exposer<ResourcePool, string>(x => x.Name, "Unknown");
 
-			Assert.ThrowsException<NotSupportedException>(() => ResourcePoolPartialFieldMapper.CreateSelectedFields(new[] { unknownField }));
-			Assert.ThrowsException<NotSupportedException>(() => ResourcePoolPartialFieldMapper.CreateSelectedFields(new[] { ResourceExposers.Name }));
+			Assert.ThrowsException<NotSupportedException>(() => ResourcePoolPartialFieldMapper.Instance.CreateSelectedFields(new[] { unknownField }));
+			Assert.ThrowsException<NotSupportedException>(() => ResourcePoolPartialFieldMapper.Instance.CreateSelectedFields(new[] { ResourceExposers.Name }));
 		}
 
 		[TestMethod]
@@ -51,13 +51,13 @@ namespace RT_MediaOps.Plan.RST.ResourcePools
 		{
 			var nameWithWrongType = new Exposer<ResourcePool, int>(x => x.Name.Length, ResourcePoolExposers.Name.fieldName);
 
-			Assert.ThrowsException<NotSupportedException>(() => ResourcePoolPartialFieldMapper.CreateSelectedFields(new[] { nameWithWrongType }));
+			Assert.ThrowsException<NotSupportedException>(() => ResourcePoolPartialFieldMapper.Instance.CreateSelectedFields(new[] { nameWithWrongType }));
 		}
 
 		[TestMethod]
 		public void CreateSelectedFields_MultiSectionFields_SelectTheFieldsTheyAreCombinedFrom()
 		{
-			var selectedFields = ResourcePoolPartialFieldMapper.CreateSelectedFields(new FieldExposer[] { ResourcePoolExposers.LinkedResourcePools.SelectionType, ResourcePoolExposers.Capabilities.CapabilityId });
+			var selectedFields = ResourcePoolPartialFieldMapper.Instance.CreateSelectedFields(new FieldExposer[] { ResourcePoolExposers.LinkedResourcePools.SelectionType, ResourcePoolExposers.Capabilities.CapabilityId });
 
 			CollectionAssert.AreEquivalent(
 				new[]
@@ -190,7 +190,7 @@ namespace RT_MediaOps.Plan.RST.ResourcePools
 
 		private static Skyline.DataMiner.SDM.PartialObject<ResourcePool> CreatePartialResourcePool(PartialObject<DomInstance, DomInstanceId> domPartialObject, params FieldExposer[] fields)
 		{
-			return ResourcePoolPartialFieldMapper.CreatePartialResourcePools(null, new[] { domPartialObject }, fields).Single();
+			return ResourcePoolPartialFieldMapper.Instance.CreatePartialObjects(null, new[] { domPartialObject }, fields).Single();
 		}
 
 		private static string FieldName(FieldDescriptorID descriptor)
