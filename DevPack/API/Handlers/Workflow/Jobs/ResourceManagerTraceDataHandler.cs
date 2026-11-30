@@ -8,10 +8,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.Apps.ManagerStore.Select;
+	using Skyline.DataMiner.Net.Messages;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Net.Profiles;
+	using Skyline.DataMiner.Net.ResourceManager.Helpers;
+	using Skyline.DataMiner.Net.ResourceManager.Objects;
 	using Skyline.DataMiner.Net.ResponseErrorData;
 	using Skyline.DataMiner.Net.SRM.Quarantine;
+	using Skyline.DataMiner.Net.Time;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.Core;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcResource_Studio;
@@ -147,7 +151,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 			foreach (var error in quarantineErrors)
 			{
-				foreach (var coreResourceId in GetQuarantinedCoreResourceIds(error))
+				foreach (var coreResourceId in GetReportedUsages(error).Select(x => x.CoreResourceId))
 				{
 					coreResourceIds.Add(coreResourceId);
 				}
@@ -198,58 +202,158 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			IReadOnlyCollection<ResourceManagerErrorData> quarantineErrors,
 			IReadOnlyDictionary<Guid, Guid> domResourceIdByCoreId)
 		{
+			// The same resource can be reported by multiple quarantined reservations for the same reservation update, which
+			// results in a single error per updated reservation and resource that lists all conflicting bookings.
+			var unavailableResources = new Dictionary<Tuple<Guid, Guid>, UnavailableResource>();
+
 			foreach (var error in quarantineErrors)
 			{
-				// The same resource can be reported by multiple quarantined reservations for the same reservation update.
-				var emitted = new HashSet<Tuple<Guid, Guid>>();
+				var reported = false;
 
-				foreach (var quarantinedUsagesOnReservation in error.MustBeMovedToQuarantine)
+				foreach (var usage in GetReportedUsages(error))
 				{
-					EmitResourceNotAvailableErrors(
-						error,
-						quarantinedUsagesOnReservation.ReservationInstance,
-						quarantinedUsagesOnReservation.QuarantinedUsages,
-						domResourceIdByCoreId,
-						emitted);
+					if (!domResourceIdByCoreId.TryGetValue(usage.CoreResourceId, out var domResourceId))
+					{
+						planApi.Logger.Error(this, $"Could not resolve a Resource Studio resource for core resource {usage.CoreResourceId}.");
+						continue;
+					}
+
+					foreach (var reservationId in GetTraceDataKeys(error, usage))
+					{
+						var key = Tuple.Create(reservationId, domResourceId);
+						if (!unavailableResources.TryGetValue(key, out var unavailableResource))
+						{
+							unavailableResource = new UnavailableResource(reservationId, domResourceId, usage.CoreResourceId);
+							unavailableResources.Add(key, unavailableResource);
+						}
+
+						unavailableResource.Add(usage);
+						reported = true;
+					}
 				}
 
-				if (emitted.Count == 0)
+				if (!reported)
 				{
 					AddFallbackTraceData(error);
 				}
 			}
+
+			AddConflictingReservationsFromStorage(unavailableResources.Values.Where(x => x.RequiresLookup).ToList());
+
+			foreach (var unavailableResource in unavailableResources.Values)
+			{
+				EmitResourceNotAvailableError(unavailableResource);
+			}
 		}
 
-		private void EmitResourceNotAvailableErrors(
-			ResourceManagerErrorData error,
-			CoreReservation quarantinedReservation,
-			IEnumerable<QuarantinedResourceUsageDefinition> quarantinedUsages,
-			IReadOnlyDictionary<Guid, Guid> domResourceIdByCoreId,
-			ISet<Tuple<Guid, Guid>> emitted)
+		// The usages are reported on the reservation that loses the resource. When no usage has to be moved to quarantine,
+		// the core software can report the conflicting usages instead.
+		private static IEnumerable<ReportedUsage> GetReportedUsages(ResourceManagerErrorData error)
 		{
-			foreach (var usage in quarantinedUsages ?? Enumerable.Empty<QuarantinedResourceUsageDefinition>())
+			var quarantinedUsages = (error.MustBeMovedToQuarantine ?? new List<QuarantinedUsagesOnSingleReservation>())
+				.Where(x => x != null)
+				.SelectMany(x => (x.QuarantinedUsages ?? new List<QuarantinedResourceUsageDefinition>())
+					.Where(y => y?.QuarantinedResourceUsage != null)
+					.Select(y => new ReportedUsage(x.ReservationInstance, y.QuarantinedResourceUsage.GUID, y.QuarantineTriggers)))
+				.ToList();
+
+			if (quarantinedUsages.Count > 0)
 			{
-				var coreResourceId = usage.QuarantinedResourceUsage.GUID;
-				if (!domResourceIdByCoreId.TryGetValue(coreResourceId, out var domResourceId))
-				{
-					planApi.Logger.Error(this, $"Could not resolve a Resource Studio resource for core resource {coreResourceId}.");
-					continue;
-				}
+				return quarantinedUsages;
+			}
 
-				foreach (var reservationId in GetTraceDataKeys(error, quarantinedReservation, usage))
-				{
-					if (emitted.Add(Tuple.Create(reservationId, domResourceId)))
-					{
-						var resourceName = resourceNameByDomId.TryGetValue(domResourceId, out var name) ? name : domResourceId.ToString();
+			return (error.ConflictInformation?.ConflictingUsages ?? Enumerable.Empty<UsageOnSingleReservation>())
+				.Where(x => x?.Usage != null)
+				.Select(x => new ReportedUsage(x.Instance as CoreReservation, x.Usage.GUID, x.Triggers))
+				.ToList();
+		}
 
-						GetOrCreateTraceData(reservationId).Add(new JobResourceNotAvailableError
-						{
-							ErrorMessage = $"Resource '{resourceName}' is not available during the requested time range.",
-							ResourceId = domResourceId,
-						});
-					}
+		// When the updated reservation itself loses the resource, the bookings it conflicts with are not part of the error,
+		// so they are looked up in a batched query on the resource and the requested time range.
+		private void AddConflictingReservationsFromStorage(ICollection<UnavailableResource> unavailableResources)
+		{
+			if (unavailableResources.Count == 0)
+			{
+				return;
+			}
+
+			FilterElement<CoreReservation> Filter(UnavailableResource x) =>
+				ReservationInstanceExposers.ResourceIDsInReservationInstance.Contains(x.CoreResourceId)
+				.AND(ReservationInstanceExposers.Start.LessThan(x.RequestedTimeRange.Stop))
+				.AND(ReservationInstanceExposers.End.GreaterThan(x.RequestedTimeRange.Start));
+
+			var reservations = planApi.CoreHelpers.ResourceManagerHelper.GetReservationInstances(unavailableResources, Filter)
+				.Where(x => x != null && ClaimsResources(x))
+				.ToList();
+
+			foreach (var unavailableResource in unavailableResources)
+			{
+				var conflictingReservations = reservations.Where(x =>
+					x.ID != unavailableResource.ReservationId
+					&& x.ResourcesInReservationInstance.Any(y => y.GUID == unavailableResource.CoreResourceId)
+					&& x.TimeRange.Start < unavailableResource.RequestedTimeRange.Stop
+					&& unavailableResource.RequestedTimeRange.Start < x.TimeRange.Stop);
+
+				foreach (var reservation in conflictingReservations)
+				{
+					unavailableResource.AddConflictingReservation(reservation);
 				}
 			}
+		}
+
+		private static bool ClaimsResources(CoreReservation reservation)
+		{
+			return reservation.Status != ReservationStatus.Ended
+				&& reservation.Status != ReservationStatus.Canceled
+				&& reservation.Status != ReservationStatus.Interrupted;
+		}
+
+		private void EmitResourceNotAvailableError(UnavailableResource unavailableResource)
+		{
+			var domResourceId = unavailableResource.DomResourceId;
+			var resourceName = resourceNameByDomId.TryGetValue(domResourceId, out var name) ? name : domResourceId.ToString();
+
+			var conflictingReservations = unavailableResource.ConflictingReservations
+				.OrderBy(x => x.TimeRange.Start)
+				.ToList();
+
+			var errorMessage = $"Resource '{resourceName}' is not available during the requested time range.";
+			if (conflictingReservations.Count > 0)
+			{
+				errorMessage += $" It is already in use by {conflictingReservations.Count} other booking(s).";
+			}
+
+			GetOrCreateTraceData(unavailableResource.ReservationId).Add(new JobResourceNotAvailableError
+			{
+				ErrorMessage = errorMessage,
+				ResourceId = domResourceId,
+				ConflictingJobIds = conflictingReservations.Select(GetJobId).Where(x => x != Guid.Empty).Distinct().ToList(),
+			});
+
+			var conflicts = conflictingReservations.Count > 0
+				? String.Join(", ", conflictingReservations.Select(DescribeBooking))
+				: "none could be identified";
+
+			planApi.Logger.Error(this, $"Resource '{resourceName}' ({domResourceId}) is not available for reservation {unavailableResource.ReservationId}. Conflicting bookings: {conflicts}.");
+		}
+
+		private static string DescribeBooking(CoreReservation reservation)
+		{
+			var jobId = GetJobId(reservation);
+			var owner = jobId != Guid.Empty ? $"job {jobId}" : "no job";
+
+			return $"reservation {reservation.ID} of {owner} ({reservation.TimeRange.Start:O} - {reservation.TimeRange.Stop:O})";
+		}
+
+		private static Guid GetJobId(CoreReservation reservation)
+		{
+			if (reservation.Properties?.Dictionary == null
+				|| !reservation.Properties.Dictionary.TryGetValue(CoreJobHandler.JobIdPropertyName, out var value))
+			{
+				return Guid.Empty;
+			}
+
+			return Guid.TryParse(Convert.ToString(value), out var jobId) ? jobId : Guid.Empty;
 		}
 
 		private void AddFallbackTraceData(ResourceManagerErrorData error)
@@ -269,10 +373,10 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 		// The quarantine is reported against the reservation update that triggered it, which is the reservation the DevPack is
 		// creating or updating. SubjectId is not filled in for this error reason, so it is only used as a fallback.
-		private IEnumerable<Guid> GetTraceDataKeys(ResourceManagerErrorData error, CoreReservation impactedReservation, QuarantinedResourceUsageDefinition usage)
+		private IEnumerable<Guid> GetTraceDataKeys(ResourceManagerErrorData error, ReportedUsage usage)
 		{
-			var triggerReservationIds = (usage.QuarantineTriggers ?? new List<QuarantineTrigger>())
-				.Where(x => x.ReservationUpdateTrigger != null && x.ReservationUpdateTrigger.ReservationId != Guid.Empty)
+			var triggerReservationIds = usage.Triggers
+				.Where(x => x?.ReservationUpdateTrigger != null && x.ReservationUpdateTrigger.ReservationId != Guid.Empty)
 				.Select(x => x.ReservationUpdateTrigger.ReservationId)
 				.Distinct()
 				.ToList();
@@ -284,13 +388,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 			planApi.Logger.Error(this, $"Error with reason {error.ErrorReason} has no reservation update trigger. Falling back to the subject or impacted reservation.");
 
-			return GetFallbackKeys(error, impactedReservation);
+			return GetFallbackKeys(error, usage.Reservation);
 		}
 
 		private IEnumerable<Guid> GetFallbackKeys(ResourceManagerErrorData error)
 		{
-			return error.MustBeMovedToQuarantine
-				.Select(x => x.ReservationInstance)
+			return (error.MustBeMovedToQuarantine ?? new List<QuarantinedUsagesOnSingleReservation>())
+				.Select(x => x?.ReservationInstance)
 				.DefaultIfEmpty(null)
 				.SelectMany(x => GetFallbackKeys(error, x))
 				.Distinct();
@@ -375,13 +479,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			}
 		}
 
-		private static IEnumerable<Guid> GetQuarantinedCoreResourceIds(ResourceManagerErrorData error)
-		{
-			return error.MustBeMovedToQuarantine
-				.SelectMany(x => x.QuarantinedUsages)
-				.Select(x => x.QuarantinedResourceUsage.GUID);
-		}
-
 		private bool TryGetDomResourceId(ResourceManagerErrorData error, IReadOnlyDictionary<Guid, Guid> domResourceIdByCoreId, out Guid domResourceId)
 		{
 			domResourceId = Guid.Empty;
@@ -437,6 +534,78 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				{
 					ErrorMessage = error.ToString(),
 				});
+			}
+		}
+
+		// A resource usage that the core software reported as unavailable, on the reservation that loses the resource.
+		private sealed class ReportedUsage
+		{
+			public ReportedUsage(CoreReservation reservation, Guid coreResourceId, IEnumerable<QuarantineTrigger> triggers)
+			{
+				Reservation = reservation;
+				CoreResourceId = coreResourceId;
+				Triggers = triggers?.ToList() ?? new List<QuarantineTrigger>();
+			}
+
+			public CoreReservation Reservation { get; }
+
+			public Guid CoreResourceId { get; }
+
+			public IReadOnlyCollection<QuarantineTrigger> Triggers { get; }
+		}
+
+		// A resource that is not available to an updated reservation, together with the bookings it conflicts with.
+		private sealed class UnavailableResource
+		{
+			private readonly Dictionary<Guid, CoreReservation> conflictingReservationsById = new Dictionary<Guid, CoreReservation>();
+
+			private bool reportedOnUpdatedReservation;
+
+			public UnavailableResource(Guid reservationId, Guid domResourceId, Guid coreResourceId)
+			{
+				ReservationId = reservationId;
+				DomResourceId = domResourceId;
+				CoreResourceId = coreResourceId;
+			}
+
+			public Guid ReservationId { get; }
+
+			public Guid DomResourceId { get; }
+
+			public Guid CoreResourceId { get; }
+
+			public TimeRangeUtc RequestedTimeRange { get; private set; }
+
+			public IEnumerable<CoreReservation> ConflictingReservations => conflictingReservationsById.Values;
+
+			// The conflicting bookings are only unknown when the updated reservation itself was reported as losing the resource.
+			public bool RequiresLookup => reportedOnUpdatedReservation && conflictingReservationsById.Count == 0 && RequestedTimeRange != null;
+
+			public void Add(ReportedUsage usage)
+			{
+				var reservation = usage.Reservation;
+				if (reservation == null || reservation.ID == Guid.Empty)
+				{
+					return;
+				}
+
+				if (reservation.ID != ReservationId)
+				{
+					AddConflictingReservation(reservation);
+					return;
+				}
+
+				reportedOnUpdatedReservation = true;
+
+				// The trigger holds the time range of the update, which is preferred over the time range of the reported reservation.
+				RequestedTimeRange = RequestedTimeRange
+					?? usage.Triggers.Select(x => x?.ReservationUpdateTrigger).FirstOrDefault(x => x != null && x.ReservationId == ReservationId && x.NewTimeRange != null)?.NewTimeRange
+					?? reservation.TimeRange;
+			}
+
+			public void AddConflictingReservation(CoreReservation reservation)
+			{
+				conflictingReservationsById[reservation.ID] = reservation;
 			}
 		}
 	}
