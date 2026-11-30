@@ -4,6 +4,8 @@ namespace RT_MediaOps.Plan.RST.ResourcePools
 	using System.Collections.Generic;
 	using System.Linq;
 
+	using RT_MediaOps.Plan.Querying;
+
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.Apps.ManagerStore.Select;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
@@ -35,6 +37,12 @@ namespace RT_MediaOps.Plan.RST.ResourcePools
 		{
 			CollectionAssert.AreEqual(new[] { "StatusId" }, ResourcePoolPartialFieldMapper.Instance.CreateSelectedFields(new[] { ResourcePoolExposers.State }).Fields.Select(x => x.FieldName).ToList());
 			CollectionAssert.AreEqual(new[] { "StatusId" }, ResourcePoolPartialFieldMapper.Instance.CreateSelectedFields(new[] { ResourcePoolExposers.Id }).Fields.Select(x => x.FieldName).ToList());
+		}
+
+		[TestMethod]
+		public void CreateSelectedFields_SupportsEveryPublicExposer()
+		{
+			PartialFieldMapperAssert.SupportsEveryPublicExposer(ResourcePoolPartialFieldMapper.Instance, typeof(ResourcePoolExposers));
 		}
 
 		[TestMethod]
