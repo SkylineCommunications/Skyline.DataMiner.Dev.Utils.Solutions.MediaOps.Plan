@@ -17,6 +17,18 @@
 	/// </summary>
 	internal class CapabilitiesRepository : Repository, ICapabilitiesRepository
 	{
+		/// <summary>
+		/// The fields that can be selected in a partial read.
+		/// </summary>
+		internal static readonly ProjectionPartialReader<Capability>.ProjectedField[] PartialFields =
+		{
+			ProjectionPartialReader<Capability>.ProjectedField.Scalar(CapabilityExposers.Id, x => x.Id),
+			ProjectionPartialReader<Capability>.ProjectedField.Scalar(CapabilityExposers.Name, x => x.Name),
+			ProjectionPartialReader<Capability>.ProjectedField.Scalar(CapabilityExposers.IsMandatory, x => x.IsMandatory),
+			ProjectionPartialReader<Capability>.ProjectedField.Scalar(CapabilityExposers.IsTimeDependent, x => x.IsTimeDependent),
+			ProjectionPartialReader<Capability>.ProjectedField.Collection(CapabilityExposers.Discretes, x => x.Discretes.Where(d => d != null)),
+		};
+
 		private readonly CapabilityFilterTranslator filterTranslator = new CapabilityFilterTranslator();
 		private readonly ProjectionPartialReader<Capability> partialReader;
 
@@ -26,7 +38,7 @@
 		/// <param name="planApi">The MediaOps Plan API instance.</param>
 		public CapabilitiesRepository(MediaOpsPlanApi planApi) : base(planApi)
 		{
-			partialReader = new ProjectionPartialReader<Capability>(Read, ReadPaged);
+			partialReader = new ProjectionPartialReader<Capability>(Read, ReadPaged, PartialFields);
 			SystemCapabilities = new SystemCapabilities(planApi);
 		}
 
