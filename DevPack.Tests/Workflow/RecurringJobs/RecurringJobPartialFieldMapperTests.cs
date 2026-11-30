@@ -21,7 +21,7 @@ namespace RT_MediaOps.Plan.Workflow.RecurringJobs
 		[TestMethod]
 		public void CreateSelectedFields_SelectsEachDomFieldOnce()
 		{
-			var selectedFields = RecurringJobPartialFieldMapper.CreateSelectedFields(new FieldExposer[] { RecurringJobExposers.Start, RecurringJobExposers.Duration, RecurringJobExposers.Name, RecurringJobExposers.Name, RecurringJobExposers.Pattern.EndDate });
+			var selectedFields = RecurringJobPartialFieldMapper.Instance.CreateSelectedFields(new FieldExposer[] { RecurringJobExposers.Start, RecurringJobExposers.Duration, RecurringJobExposers.Name, RecurringJobExposers.Name, RecurringJobExposers.Pattern.EndDate });
 
 			CollectionAssert.AreEquivalent(
 				new[] { FieldName(JobInfo.JobStart), FieldName(RecurringInfo.Duration), FieldName(JobInfo.JobName), FieldName(RecurringInfo.RecurringPattern) },
@@ -31,8 +31,8 @@ namespace RT_MediaOps.Plan.Workflow.RecurringJobs
 		[TestMethod]
 		public void CreateSelectedFields_OnlyFieldsNotReadFromDomFields_SelectsStatus()
 		{
-			CollectionAssert.AreEqual(new[] { "StatusId" }, RecurringJobPartialFieldMapper.CreateSelectedFields(new[] { RecurringJobExposers.Id }).Fields.Select(x => x.FieldName).ToList());
-			CollectionAssert.AreEqual(new[] { "StatusId" }, RecurringJobPartialFieldMapper.CreateSelectedFields(new[] { RecurringJobExposers.Priority }).Fields.Select(x => x.FieldName).ToList());
+			CollectionAssert.AreEqual(new[] { "StatusId" }, RecurringJobPartialFieldMapper.Instance.CreateSelectedFields(new[] { RecurringJobExposers.Id }).Fields.Select(x => x.FieldName).ToList());
+			CollectionAssert.AreEqual(new[] { "StatusId" }, RecurringJobPartialFieldMapper.Instance.CreateSelectedFields(new[] { RecurringJobExposers.Priority }).Fields.Select(x => x.FieldName).ToList());
 		}
 
 		[TestMethod]
@@ -40,8 +40,8 @@ namespace RT_MediaOps.Plan.Workflow.RecurringJobs
 		{
 			var unknownField = new Exposer<RecurringJob, string>(x => x.Name, "Unknown");
 
-			Assert.ThrowsException<NotSupportedException>(() => RecurringJobPartialFieldMapper.CreateSelectedFields(new[] { unknownField }));
-			Assert.ThrowsException<NotSupportedException>(() => RecurringJobPartialFieldMapper.CreateSelectedFields(new[] { JobExposers.Name }));
+			Assert.ThrowsException<NotSupportedException>(() => RecurringJobPartialFieldMapper.Instance.CreateSelectedFields(new[] { unknownField }));
+			Assert.ThrowsException<NotSupportedException>(() => RecurringJobPartialFieldMapper.Instance.CreateSelectedFields(new[] { JobExposers.Name }));
 		}
 
 		[TestMethod]
@@ -49,13 +49,13 @@ namespace RT_MediaOps.Plan.Workflow.RecurringJobs
 		{
 			var nameWithWrongType = new Exposer<RecurringJob, int>(x => x.Name.Length, RecurringJobExposers.Name.fieldName);
 
-			Assert.ThrowsException<NotSupportedException>(() => RecurringJobPartialFieldMapper.CreateSelectedFields(new[] { nameWithWrongType }));
+			Assert.ThrowsException<NotSupportedException>(() => RecurringJobPartialFieldMapper.Instance.CreateSelectedFields(new[] { nameWithWrongType }));
 		}
 
 		[TestMethod]
 		public void CreateSelectedFields_NodeFields_SelectTheFieldsTheyAreCombinedFrom()
 		{
-			var selectedFields = RecurringJobPartialFieldMapper.CreateSelectedFields(new FieldExposer[] { RecurringJobExposers.Resources, RecurringJobExposers.ResourcePools });
+			var selectedFields = RecurringJobPartialFieldMapper.Instance.CreateSelectedFields(new FieldExposer[] { RecurringJobExposers.Resources, RecurringJobExposers.ResourcePools });
 
 			CollectionAssert.AreEquivalent(
 				new[]
@@ -183,7 +183,7 @@ namespace RT_MediaOps.Plan.Workflow.RecurringJobs
 
 		private static Skyline.DataMiner.SDM.PartialObject<RecurringJob> CreatePartialRecurringJob(PartialObject<DomInstance, DomInstanceId> domPartialObject, params FieldExposer[] fields)
 		{
-			return RecurringJobPartialFieldMapper.CreatePartialRecurringJobs(null, new[] { domPartialObject }, fields).Single();
+			return RecurringJobPartialFieldMapper.Instance.CreatePartialObjects(null, new[] { domPartialObject }, fields).Single();
 		}
 
 		private static string FieldName(FieldDescriptorID descriptor)
