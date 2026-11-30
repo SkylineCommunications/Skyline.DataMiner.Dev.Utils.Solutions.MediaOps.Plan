@@ -4,6 +4,8 @@ namespace RT_MediaOps.Plan.Workflow.Workflows
 	using System.Collections.Generic;
 	using System.Linq;
 
+	using RT_MediaOps.Plan.Querying;
+
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.Apps.ManagerStore.Select;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
@@ -33,6 +35,12 @@ namespace RT_MediaOps.Plan.Workflow.Workflows
 		{
 			CollectionAssert.AreEqual(new[] { "StatusId" }, WorkflowPartialFieldMapper.Instance.CreateSelectedFields(new[] { WorkflowExposers.State }).Fields.Select(x => x.FieldName).ToList());
 			CollectionAssert.AreEqual(new[] { "StatusId" }, WorkflowPartialFieldMapper.Instance.CreateSelectedFields(new[] { WorkflowExposers.Id }).Fields.Select(x => x.FieldName).ToList());
+		}
+
+		[TestMethod]
+		public void CreateSelectedFields_SupportsEveryPublicExposer()
+		{
+			PartialFieldMapperAssert.SupportsEveryPublicExposer(WorkflowPartialFieldMapper.Instance, typeof(WorkflowExposers));
 		}
 
 		[TestMethod]
