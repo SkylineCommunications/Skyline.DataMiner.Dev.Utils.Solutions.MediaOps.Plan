@@ -4,9 +4,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	using System.Collections.Generic;
 	using System.Linq;
 
-	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
-	using Skyline.DataMiner.Net.Messages.SLDataGateway;
-	using Skyline.DataMiner.Net.Sections;
+	using Skyline.DataMiner.Solutions.MediaOps.Plan.API.Querying;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcWorkflow;
 
 	using DomPartialObject = Skyline.DataMiner.Net.Apps.ManagerStore.Select.PartialObject<Skyline.DataMiner.Net.Apps.DataMinerObjectModel.DomInstance, Skyline.DataMiner.Net.Apps.DataMinerObjectModel.DomInstanceId>;
@@ -19,16 +17,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	/// as one list per field, so they are combined per section by position. When the lists don't line up (e.g. a field
 	/// that isn't filled in on every section), the full workflow DOM instance is used instead.
 	/// </summary>
-	internal sealed class WorkflowPartialReadContext
+	internal sealed class WorkflowPartialReadContext : DomPartialReadContext
 	{
 		public WorkflowPartialReadContext(DomPartialObject partialObject)
+			: base(partialObject)
 		{
-			PartialObject = partialObject ?? throw new ArgumentNullException(nameof(partialObject));
 		}
-
-		public DomPartialObject PartialObject { get; }
-
-		public Guid WorkflowId => PartialObject.Id.Id;
 
 		/// <summary>
 		/// Gets or sets the full workflow DOM instance, only read when the selected multi-section values can't be combined.
@@ -78,11 +72,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		{
 			// Workflow ignores nodes of other types when it parses its node graph.
 			return type == Nodetype.Resource || type == Nodetype.ResourcePool;
-		}
-
-		private List<T> GetValues<T>(FieldDescriptorID descriptor)
-		{
-			return PartialObject.TryGetValues<T>(descriptor, out var values) && values != null ? values : new List<T>();
 		}
 
 		private IEnumerable<NodeValues> GetNodes(bool includeParentReferences)

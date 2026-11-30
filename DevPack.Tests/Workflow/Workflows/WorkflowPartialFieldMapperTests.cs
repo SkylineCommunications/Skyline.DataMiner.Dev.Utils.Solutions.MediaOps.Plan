@@ -21,7 +21,7 @@ namespace RT_MediaOps.Plan.Workflow.Workflows
 		[TestMethod]
 		public void CreateSelectedFields_SelectsEachDomFieldOnce()
 		{
-			var selectedFields = WorkflowPartialFieldMapper.CreateSelectedFields(new FieldExposer[] { WorkflowExposers.Name, WorkflowExposers.PreRoll, WorkflowExposers.Resources, WorkflowExposers.ResourcePools });
+			var selectedFields = WorkflowPartialFieldMapper.Instance.CreateSelectedFields(new FieldExposer[] { WorkflowExposers.Name, WorkflowExposers.PreRoll, WorkflowExposers.Resources, WorkflowExposers.ResourcePools });
 
 			CollectionAssert.AreEquivalent(
 				new[] { FieldName(WorkflowInfo.WorkflowName), FieldName(WorkflowInfo.Preroll), FieldName(Nodes.NodeType), FieldName(Nodes.NodeReferenceID), FieldName(Nodes.NodeParentReferenceID) },
@@ -31,8 +31,8 @@ namespace RT_MediaOps.Plan.Workflow.Workflows
 		[TestMethod]
 		public void CreateSelectedFields_StateOrOnlyId_SelectsStatus()
 		{
-			CollectionAssert.AreEqual(new[] { "StatusId" }, WorkflowPartialFieldMapper.CreateSelectedFields(new[] { WorkflowExposers.State }).Fields.Select(x => x.FieldName).ToList());
-			CollectionAssert.AreEqual(new[] { "StatusId" }, WorkflowPartialFieldMapper.CreateSelectedFields(new[] { WorkflowExposers.Id }).Fields.Select(x => x.FieldName).ToList());
+			CollectionAssert.AreEqual(new[] { "StatusId" }, WorkflowPartialFieldMapper.Instance.CreateSelectedFields(new[] { WorkflowExposers.State }).Fields.Select(x => x.FieldName).ToList());
+			CollectionAssert.AreEqual(new[] { "StatusId" }, WorkflowPartialFieldMapper.Instance.CreateSelectedFields(new[] { WorkflowExposers.Id }).Fields.Select(x => x.FieldName).ToList());
 		}
 
 		[TestMethod]
@@ -40,8 +40,8 @@ namespace RT_MediaOps.Plan.Workflow.Workflows
 		{
 			var unknownField = new Exposer<Workflow, string>(x => x.Name, "Unknown");
 
-			Assert.ThrowsException<NotSupportedException>(() => WorkflowPartialFieldMapper.CreateSelectedFields(new[] { unknownField }));
-			Assert.ThrowsException<NotSupportedException>(() => WorkflowPartialFieldMapper.CreateSelectedFields(new[] { JobExposers.Name }));
+			Assert.ThrowsException<NotSupportedException>(() => WorkflowPartialFieldMapper.Instance.CreateSelectedFields(new[] { unknownField }));
+			Assert.ThrowsException<NotSupportedException>(() => WorkflowPartialFieldMapper.Instance.CreateSelectedFields(new[] { JobExposers.Name }));
 		}
 
 		[TestMethod]
@@ -49,7 +49,7 @@ namespace RT_MediaOps.Plan.Workflow.Workflows
 		{
 			var nameWithWrongType = new Exposer<Workflow, int>(x => x.Name.Length, WorkflowExposers.Name.fieldName);
 
-			Assert.ThrowsException<NotSupportedException>(() => WorkflowPartialFieldMapper.CreateSelectedFields(new[] { nameWithWrongType }));
+			Assert.ThrowsException<NotSupportedException>(() => WorkflowPartialFieldMapper.Instance.CreateSelectedFields(new[] { nameWithWrongType }));
 		}
 
 		[TestMethod]
@@ -160,7 +160,7 @@ namespace RT_MediaOps.Plan.Workflow.Workflows
 
 		private static Skyline.DataMiner.SDM.PartialObject<Workflow> CreatePartialWorkflow(PartialObject<DomInstance, DomInstanceId> domPartialObject, params FieldExposer[] fields)
 		{
-			return WorkflowPartialFieldMapper.CreatePartialWorkflows(null, new[] { domPartialObject }, fields).Single();
+			return WorkflowPartialFieldMapper.Instance.CreatePartialObjects(null, new[] { domPartialObject }, fields).Single();
 		}
 
 		private static string FieldName(FieldDescriptorID descriptor)
