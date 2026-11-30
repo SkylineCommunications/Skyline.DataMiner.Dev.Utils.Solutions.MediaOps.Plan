@@ -199,15 +199,14 @@ node.OrchestrationSettings.AddConfiguration(new TextConfigurationSetting(configu
 });
 ```
 
-The reference type determines where the resolver looks:
+Available reference types: `ResourceNameReference`, `ResourcePropertyReference`, `ResourceLinkedObjectIdReference`, `CapabilityParameterReference`, `CapacityParameterReference`, `ConfigurationParameterReference` (all node-scoped — they resolve relative to a specific node, defaulting to the node that owns the setting when `nodeId` is omitted), and `JobNameReference` / `JobPropertyReference` (job-scoped, not tied to a node).
 
-- `ResourceNameReference`, `ResourcePropertyReference`, and `ResourceLinkedObjectIdReference` use the resource assigned to the named node, or to the node holding the setting if `nodeId` is omitted.
-- `CapabilityParameterReference`, `CapacityParameterReference`, and `ConfigurationParameterReference` use the job or workflow settings if `nodeId` is omitted. Pass a node ID to read its settings.
-- `JobNameReference` reads the job's name. `JobPropertyReference` reads a job property, or a node property if `nodeId` is supplied. Both remain unresolved in a workflow.
+References are resolved through a `ReferenceResolver` (or the job/workflow-specific `JobReferenceResolver` / `WorkflowReferenceResolver`). Resolution can fail in two ways, both surfaced as exceptions rather than silent defaults:
 
-`JobReferenceResolver.ResolveValue(...)` and `WorkflowReferenceResolver.ResolveValue(...)` return a `ResolvedValue`. If a value cannot be found, `IsResolved` is `false` and `UnresolvedReference` identifies the reference that could not be followed. A cycle throws `CircularReferenceException`.
+- **`UnresolvedReferenceException`** – the referenced value (property, node, ...) does not exist or has no value.
+- **`CircularReferenceException`** – following the chain of references leads back to itself.
 
-When a reference prevents job confirmation, `JobUnresolvedReferenceError.Reference` contains its display label and `ErrorMessage` explains the failure.
+Job save/confirm flows validate references internally so that a job with broken references surfaces a clear error instead of silently orchestrating with a missing value. For custom tooling that needs to preview a resolved value, use `JobReferenceResolver` or `WorkflowReferenceResolver` and inspect the `ResolvedValue` returned by `ResolveValue(...)`.
 
 ## Resource Pool Options
 

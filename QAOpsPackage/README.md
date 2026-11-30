@@ -67,4 +67,4 @@ The integration tests create and track test data, and the test cleanup code atte
 
 Cleanup is **best-effort**. If a delete or deprecate operation fails, cleanup continues with the remaining tracked objects. Some temporary data may remain until the QAOps test environment is discarded.
 
-Test cleanup does not remove the installed Catalog packages, reconciled DOM schemas, or shared fixtures (the category scopes and reserved `Job` relationship object type).
+Test cleanup does not remove the installed Catalog packages, reconciled DOM schemas, or shared test fixtures.
