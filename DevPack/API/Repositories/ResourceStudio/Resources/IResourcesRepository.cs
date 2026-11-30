@@ -16,8 +16,17 @@
 	/// hold a value per resource pool, capability, capacity or property (e.g. <see cref="ResourceExposers.ResourcePoolIds"/> or
 	/// <see cref="ResourceExposers.Capabilities.CapabilityId"/>) are read with <see cref="PartialObject{T}.GetValues{TField}(DynamicListExposer{T, TField})"/>.
 	/// Selecting <see cref="ResourceExposers.Capacities.CapacityId"/> reads the capacities once per batch of resources, to order
-	/// them like <see cref="Resource.Capacities"/>. Values are looked up by exposer instance, so read them with the exposers
-	/// that were included in the query. The identifier is only returned when <see cref="ResourceExposers.Id"/> is included.
+	/// them like <see cref="Resource.Capacities"/>.
+	/// The fields below can't always be matched to their section from the partial data. In the listed cases the full DOM
+	/// instance is read instead, so selecting them gains nothing over a full <see cref="IRepository{T}.Read()"/>:
+	/// <list type="bullet">
+	/// <item><description><see cref="ResourceExposers.Capabilities.CapabilityId"/>: whenever any capability has a discrete value.</description></item>
+	/// <item><description><see cref="ResourceExposers.Capacities.CapacityId"/>: whenever any capacity has a minimum or maximum value,
+	/// which is practically always.</description></item>
+	/// <item><description><see cref="ResourceExposers.Properties.PropertyId"/>: whenever any property has a value.</description></item>
+	/// </list>
+	/// Values are looked up by exposer instance, so read them with the exposers that were included in the query.
+	/// The identifier is only returned when <see cref="ResourceExposers.Id"/> is included.
 	/// <see cref="IPartialPageableRepository{T}.ReadPartialPaged(IPartialQuery{T})"/> returns the same objects in pages of 200.
 	/// </remarks>
 	public interface IResourcesRepository : IRepository<Resource>, IPartialPageableRepository<Resource>
