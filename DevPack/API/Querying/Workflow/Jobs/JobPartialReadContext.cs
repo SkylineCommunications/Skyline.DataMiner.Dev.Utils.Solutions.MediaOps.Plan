@@ -118,9 +118,10 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				.Distinct()
 				.ToList();
 
-			var propertiesById = propertyIds.Count == 0
-				? new Dictionary<Guid, Property>()
-				: planApi.Properties.Read(propertyIds).ToDictionary(x => x.Id);
+			// Read through the helper, which splits the filter so a large batch doesn't exceed the clause limit.
+			var propertiesById = Property.InstantiateProperties(planApi.DomHelpers.SlcPropertiesHelper.GetProperties(propertyIds))
+				.GroupBy(x => x.Id)
+				.ToDictionary(x => x.Key, x => x.First());
 
 			foreach (var context in contexts)
 			{

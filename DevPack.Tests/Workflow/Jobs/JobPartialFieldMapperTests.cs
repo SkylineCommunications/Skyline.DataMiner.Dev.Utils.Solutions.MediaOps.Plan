@@ -11,6 +11,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 	using Skyline.DataMiner.Net.Profiles;
 	using Skyline.DataMiner.Net.Sections;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
+	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcProperties;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcWorkflow;
 
 	using DomConfigurationInstance = Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcWorkflow.ConfigurationInstance;
@@ -259,6 +260,41 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			CollectionAssert.AreEqual(new[] { "USA", "HD" }, values.CapabilityDiscretes);
 			CollectionAssert.AreEqual(new[] { numberCapacity.ID, rangeCapacity.ID }, values.CapacityIds);
 			CollectionAssert.AreEqual(new[] { text.ID, number.ID, discreteText.ID, discreteNumber.ID }, values.ConfigurationIds);
+		}
+
+		[TestMethod]
+		public void GetPropertyIds_OrdersByPropertyTypeAndSkipsCustomAndUnknownSettings()
+		{
+			var fileId = Guid.NewGuid();
+			var discreteId = Guid.NewGuid();
+			var booleanId = Guid.NewGuid();
+			var stringId = Guid.NewGuid();
+			var secondStringId = Guid.NewGuid();
+			var deletedId = Guid.NewGuid();
+
+			var propertiesById = new Dictionary<Guid, Property>
+			{
+				[fileId] = new FileProperty(fileId),
+				[discreteId] = new DiscreteProperty(discreteId),
+				[booleanId] = new BooleanProperty(booleanId),
+				[stringId] = new StringProperty(stringId),
+				[secondStringId] = new StringProperty(secondStringId),
+			};
+
+			var sections = new[]
+			{
+				new PropertyValueSection { PropertyID = fileId, Value = "file.txt" },
+				new PropertyValueSection { PropertyName = "Custom", Value = "custom" },
+				new PropertyValueSection { PropertyID = discreteId, Value = "A" },
+				new PropertyValueSection { PropertyID = deletedId, Value = "deleted" },
+				new PropertyValueSection { PropertyID = booleanId, Value = "true" },
+				new PropertyValueSection { PropertyID = stringId, Value = "first" },
+				new PropertyValueSection { PropertyID = secondStringId, Value = "second" },
+			};
+
+			var propertyIds = JobPartialReadContext.GetPropertyIds(sections, propertiesById);
+
+			CollectionAssert.AreEqual(new[] { stringId, secondStringId, booleanId, discreteId, fileId }, propertyIds.ToList());
 		}
 
 		private static Parameter CreateParameter(ProfileParameterCategory category, Parameter.ParameterType type, InterpreteType.TypeEnum interpreteType = InterpreteType.TypeEnum.Undefined, InterpreteType.RawTypeEnum rawType = InterpreteType.RawTypeEnum.Undefined)
