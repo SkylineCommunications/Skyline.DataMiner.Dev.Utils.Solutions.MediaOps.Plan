@@ -19,7 +19,7 @@ namespace RT_MediaOps.Plan.Properties.Values
 		[TestMethod]
 		public void CreateSelectedFields_SelectsEachDomFieldOnce()
 		{
-			var selectedFields = PropertySettingCollectionPartialFieldMapper.CreateSelectedFields(new FieldExposer[]
+			var selectedFields = PropertySettingCollectionPartialFieldMapper.Instance.CreateSelectedFields(new FieldExposer[]
 			{
 				PropertySettingCollectionExposers.LinkedObjectId,
 				PropertySettingCollectionExposers.CustomPropertySettings.Name,
@@ -35,7 +35,7 @@ namespace RT_MediaOps.Plan.Properties.Values
 		[TestMethod]
 		public void CreateSelectedFields_OnlyId_SelectsStatus()
 		{
-			CollectionAssert.AreEqual(new[] { "StatusId" }, PropertySettingCollectionPartialFieldMapper.CreateSelectedFields(new[] { PropertySettingCollectionExposers.Id }).Fields.Select(x => x.FieldName).ToList());
+			CollectionAssert.AreEqual(new[] { "StatusId" }, PropertySettingCollectionPartialFieldMapper.Instance.CreateSelectedFields(new[] { PropertySettingCollectionExposers.Id }).Fields.Select(x => x.FieldName).ToList());
 		}
 
 		[TestMethod]
@@ -43,8 +43,8 @@ namespace RT_MediaOps.Plan.Properties.Values
 		{
 			var unknownField = new Exposer<PropertySettingCollection, string>(x => x.LinkedObjectId, "Unknown");
 
-			Assert.ThrowsException<NotSupportedException>(() => PropertySettingCollectionPartialFieldMapper.CreateSelectedFields(new[] { unknownField }));
-			Assert.ThrowsException<NotSupportedException>(() => PropertySettingCollectionPartialFieldMapper.CreateSelectedFields(new[] { JobExposers.Name }));
+			Assert.ThrowsException<NotSupportedException>(() => PropertySettingCollectionPartialFieldMapper.Instance.CreateSelectedFields(new[] { unknownField }));
+			Assert.ThrowsException<NotSupportedException>(() => PropertySettingCollectionPartialFieldMapper.Instance.CreateSelectedFields(new[] { JobExposers.Name }));
 		}
 
 		[TestMethod]
@@ -52,7 +52,7 @@ namespace RT_MediaOps.Plan.Properties.Values
 		{
 			var wrongType = new Exposer<PropertySettingCollection, int>(x => x.LinkedObjectId.Length, PropertySettingCollectionExposers.LinkedObjectId.fieldName);
 
-			Assert.ThrowsException<NotSupportedException>(() => PropertySettingCollectionPartialFieldMapper.CreateSelectedFields(new[] { wrongType }));
+			Assert.ThrowsException<NotSupportedException>(() => PropertySettingCollectionPartialFieldMapper.Instance.CreateSelectedFields(new[] { wrongType }));
 		}
 
 		[TestMethod]
@@ -167,7 +167,7 @@ namespace RT_MediaOps.Plan.Properties.Values
 			Assert.IsFalse(new PropertySettingCollectionPartialReadContext(missingValue).CanCombinePropertyValues());
 
 			var exception = Assert.ThrowsException<InvalidOperationException>(() => CreatePartialCollection(mixed, PropertySettingCollectionExposers.CustomPropertySettings.Value));
-			StringAssert.Contains(exception.Message, "isn't part of the selected property setting collection DOM fields");
+			StringAssert.Contains(exception.Message, "full property setting collection DOM instance");
 		}
 
 		[TestMethod]
@@ -193,7 +193,7 @@ namespace RT_MediaOps.Plan.Properties.Values
 
 		private static Skyline.DataMiner.SDM.PartialObject<PropertySettingCollection> CreatePartialCollection(PartialObject<DomInstance, DomInstanceId> domPartialObject, params FieldExposer[] fields)
 		{
-			return PropertySettingCollectionPartialFieldMapper.CreatePartialCollections(null, new[] { domPartialObject }, fields).Single();
+			return PropertySettingCollectionPartialFieldMapper.Instance.CreatePartialObjects(null, new[] { domPartialObject }, fields).Single();
 		}
 
 		private static PropertySettingCollectionPartialReadContext CreateContext(PartialObject<DomInstance, DomInstanceId> domPartialObject, params Property[] properties)

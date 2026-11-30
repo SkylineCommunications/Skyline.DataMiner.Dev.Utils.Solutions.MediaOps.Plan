@@ -4,8 +4,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	using System.Collections.Generic;
 	using System.Linq;
 
-	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
-	using Skyline.DataMiner.Net.Sections;
+	using Skyline.DataMiner.Solutions.MediaOps.Plan.API.Querying;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcProperties;
 
 	using DomPartialObject = Skyline.DataMiner.Net.Apps.ManagerStore.Select.PartialObject<Skyline.DataMiner.Net.Apps.DataMinerObjectModel.DomInstance, Skyline.DataMiner.Net.Apps.DataMinerObjectModel.DomInstanceId>;
@@ -20,18 +19,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	/// all sections are custom, when no section is custom and every setting has a value, or when no section has a
 	/// value. Otherwise the full collection DOM instance is used instead.
 	/// </summary>
-	internal sealed class PropertySettingCollectionPartialReadContext
+	internal sealed class PropertySettingCollectionPartialReadContext : DomPartialReadContext
 	{
 		private static readonly IReadOnlyDictionary<Guid, Property> NoProperties = new Dictionary<Guid, Property>();
 
 		public PropertySettingCollectionPartialReadContext(DomPartialObject partialObject)
+			: base(partialObject)
 		{
-			PartialObject = partialObject ?? throw new ArgumentNullException(nameof(partialObject));
 		}
-
-		public DomPartialObject PartialObject { get; }
-
-		public Guid CollectionId => PartialObject.Id.Id;
 
 		/// <summary>
 		/// Gets or sets the full collection DOM instance, only read when the selected multi-section values can't be combined.
@@ -182,11 +177,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			var valuePerSection = values.Count == propertyIds.Count;
 
 			return propertyIds.Select((id, i) => new PropertySection(id, valuePerSection ? values[i] : null)).ToList();
-		}
-
-		private List<T> GetValues<T>(FieldDescriptorID descriptor)
-		{
-			return PartialObject.TryGetValues<T>(descriptor, out var values) && values != null ? values : new List<T>();
 		}
 
 		private sealed class PropertySection
