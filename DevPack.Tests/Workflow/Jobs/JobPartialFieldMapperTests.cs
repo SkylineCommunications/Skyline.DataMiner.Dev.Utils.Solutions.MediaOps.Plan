@@ -3,7 +3,8 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 	using System;
 	using System.Collections.Generic;
 	using System.Linq;
-	using System.Reflection;
+
+	using RT_MediaOps.Plan.Querying;
 
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.Apps.ManagerStore.Select;
@@ -35,14 +36,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		[TestMethod]
 		public void CreateSelectedFields_SupportsEveryPublicExposer()
 		{
-			var publicExposers = GetPublicExposers(typeof(JobExposers)).ToList();
-
-			CollectionAssert.AreEquivalent(publicExposers.Select(x => x.fieldName).ToList(), JobPartialFieldMapper.Instance.SupportedFieldNames.ToList());
-
-			foreach (var exposer in publicExposers)
-			{
-				JobPartialFieldMapper.Instance.CreateSelectedFields(new[] { exposer });
-			}
+			PartialFieldMapperAssert.SupportsEveryPublicExposer(JobPartialFieldMapper.Instance, typeof(JobExposers));
 		}
 
 		[TestMethod]
@@ -315,15 +309,6 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		private static Skyline.DataMiner.SDM.PartialObject<Job> CreatePartialJob(PartialObject<DomInstance, DomInstanceId> domPartialObject, params FieldExposer[] fields)
 		{
 			return JobPartialFieldMapper.Instance.CreatePartialObjects(null, new[] { domPartialObject }, fields).Single();
-		}
-
-		private static IEnumerable<FieldExposer> GetPublicExposers(Type type)
-		{
-			var exposers = type.GetFields(BindingFlags.Public | BindingFlags.Static)
-				.Where(x => typeof(FieldExposer).IsAssignableFrom(x.FieldType))
-				.Select(x => (FieldExposer)x.GetValue(null));
-
-			return exposers.Concat(type.GetNestedTypes(BindingFlags.Public).SelectMany(GetPublicExposers));
 		}
 
 		private static string FieldName(FieldDescriptorID descriptor)
