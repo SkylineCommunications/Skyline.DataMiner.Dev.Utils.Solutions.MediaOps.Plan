@@ -59,7 +59,7 @@ External resources:
 
 [^stable-tag]: The tagged commit must be contained in the matching `<major>.<minor>.X` branch. It can be the branch head or an earlier commit on that branch.
 
-[Plan Weekly](.github/workflows/Plan-Weekly.yml) dispatches Plan CICD separately on each branch. Each run builds and tests its own commit. Check the two **Plan CICD** runs for test results; the weekly workflow reports whether each dispatch succeeded.
+[Plan Weekly](.github/workflows/Plan-Weekly.yml) runs on the default branch (`main`) and dispatches Plan CICD separately on each target branch. Each run builds and tests its own commit. Check the two **Plan CICD** runs for test results; the weekly workflow reports whether each dispatch succeeded.
 
 The [Internal DataMiner CICD NuGet Solution workflow](.github/workflows/private-dataminer-cicd-internalnugetsolution.yml) runs separately for branch pushes, PRs, and manual runs.
 

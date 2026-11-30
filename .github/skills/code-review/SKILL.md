@@ -5,7 +5,7 @@ description: >-
   completely in the first invocation, with concise findings, strict test coverage
   and delta-only follow-ups. Use for every PR review: public C# API, repositories,
   validation, persistence, querying, Automation/GQI/Protocol adapters, dependencies,
-   NuGet packaging, simulated tests, and QAOps or legacy integration runs.
+  NuGet packaging, simulated tests, and QAOps or legacy integration runs.
 ---
 
 # MediaOps Plan DevPack code review
