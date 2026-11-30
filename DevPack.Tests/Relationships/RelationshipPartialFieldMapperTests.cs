@@ -33,7 +33,7 @@ namespace RT_MediaOps.Plan.Relationships
 		[TestMethod]
 		public void CreateSelectedFields_SelectsEachDomFieldOnce()
 		{
-			var selectedFields = RelationshipPartialFieldMapper.CreateSelectedFields(new FieldExposer[] { RelationshipExposers.Parent.ObjectName, RelationshipExposers.Child.Order, RelationshipExposers.Parent.ObjectName, RelationshipExposers.Id });
+			var selectedFields = RelationshipPartialFieldMapper.Instance.CreateSelectedFields(new FieldExposer[] { RelationshipExposers.Parent.ObjectName, RelationshipExposers.Child.Order, RelationshipExposers.Parent.ObjectName, RelationshipExposers.Id });
 
 			CollectionAssert.AreEquivalent(
 				new[] { FieldName(LinkInfo.ParentObjectName), FieldName(LinkInfo.ChildOrder) },
@@ -43,14 +43,14 @@ namespace RT_MediaOps.Plan.Relationships
 		[TestMethod]
 		public void CreateSelectedFields_OnlyId_SelectsStatus()
 		{
-			CollectionAssert.AreEqual(new[] { "StatusId" }, RelationshipPartialFieldMapper.CreateSelectedFields(new[] { RelationshipExposers.Id }).Fields.Select(x => x.FieldName).ToList());
+			CollectionAssert.AreEqual(new[] { "StatusId" }, RelationshipPartialFieldMapper.Instance.CreateSelectedFields(new[] { RelationshipExposers.Id }).Fields.Select(x => x.FieldName).ToList());
 		}
 
 		[TestMethod]
 		public void CreateSelectedFields_SupportsEveryExposer()
 		{
-			CollectionAssert.AreEquivalent(AllFields.Select(x => x.fieldName).ToList(), RelationshipPartialFieldMapper.SupportedFieldNames.ToList());
-			Assert.AreEqual(AllFields.Length - 1, RelationshipPartialFieldMapper.CreateSelectedFields(AllFields).Fields.Count());
+			CollectionAssert.AreEquivalent(AllFields.Select(x => x.fieldName).ToList(), RelationshipPartialFieldMapper.Instance.SupportedFieldNames.ToList());
+			Assert.AreEqual(AllFields.Length - 1, RelationshipPartialFieldMapper.Instance.CreateSelectedFields(AllFields).Fields.Count());
 		}
 
 		[TestMethod]
@@ -58,8 +58,8 @@ namespace RT_MediaOps.Plan.Relationships
 		{
 			var unknownField = new Exposer<Relationship, string>(x => x.Parent.ObjectId, "Unknown");
 
-			Assert.ThrowsException<NotSupportedException>(() => RelationshipPartialFieldMapper.CreateSelectedFields(new[] { unknownField }));
-			Assert.ThrowsException<NotSupportedException>(() => RelationshipPartialFieldMapper.CreateSelectedFields(new[] { RelationshipObjectTypeExposers.Name }));
+			Assert.ThrowsException<NotSupportedException>(() => RelationshipPartialFieldMapper.Instance.CreateSelectedFields(new[] { unknownField }));
+			Assert.ThrowsException<NotSupportedException>(() => RelationshipPartialFieldMapper.Instance.CreateSelectedFields(new[] { RelationshipObjectTypeExposers.Name }));
 		}
 
 		[TestMethod]
@@ -67,7 +67,7 @@ namespace RT_MediaOps.Plan.Relationships
 		{
 			var objectNameWithWrongType = new Exposer<Relationship, int>(x => x.Parent.ObjectName.Length, RelationshipExposers.Parent.ObjectName.fieldName);
 
-			Assert.ThrowsException<NotSupportedException>(() => RelationshipPartialFieldMapper.CreateSelectedFields(new[] { objectNameWithWrongType }));
+			Assert.ThrowsException<NotSupportedException>(() => RelationshipPartialFieldMapper.Instance.CreateSelectedFields(new[] { objectNameWithWrongType }));
 		}
 
 		[TestMethod]
@@ -136,7 +136,7 @@ namespace RT_MediaOps.Plan.Relationships
 
 		private static Skyline.DataMiner.SDM.PartialObject<Relationship> CreatePartialRelationship(PartialObject<DomInstance, DomInstanceId> domPartialObject, params FieldExposer[] fields)
 		{
-			return RelationshipPartialFieldMapper.CreatePartialRelationships(new[] { domPartialObject }, fields).Single();
+			return RelationshipPartialFieldMapper.Instance.CreatePartialObjects(null, new[] { domPartialObject }, fields).Single();
 		}
 
 		private static string FieldName(FieldDescriptorID descriptor)
