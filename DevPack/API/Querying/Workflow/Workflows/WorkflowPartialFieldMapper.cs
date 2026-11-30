@@ -54,18 +54,22 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			return new WorkflowPartialReadContext(domPartialObject);
 		}
 
-		protected override void LoadFullInstances(MediaOpsPlanApi planApi, IReadOnlyList<WorkflowPartialReadContext> contexts)
+		protected override IReadOnlyCollection<WorkflowPartialReadContext> LoadFullInstances(MediaOpsPlanApi planApi, IReadOnlyList<WorkflowPartialReadContext> contexts)
 		{
 			var instancesById = planApi.DomHelpers.SlcWorkflowHelper.GetWorkflows(contexts.Select(x => x.Id).ToList())
 				.ToDictionary(x => x.ID.Id);
 
+			var loaded = new List<WorkflowPartialReadContext>(contexts.Count);
 			foreach (var context in contexts)
 			{
 				if (instancesById.TryGetValue(context.Id, out var instance))
 				{
 					context.FullInstance = instance;
+					loaded.Add(context);
 				}
 			}
+
+			return loaded;
 		}
 
 		private static TimeSpan ReadTimeSpan(DomPartialObject partialObject, FieldDescriptorID descriptor)
