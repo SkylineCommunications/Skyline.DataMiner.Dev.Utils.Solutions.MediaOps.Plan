@@ -201,6 +201,67 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		}
 
 		[TestMethod]
+		public void Translate_Quarantine_ConflictingReservationsInPayload_ReportsOneErrorWithConflictingJobs()
+		{
+			var (api, resource) = CreateContextWithResource();
+			var updatedReservationId = Guid.NewGuid();
+			var conflictingJobId = Guid.NewGuid();
+
+			var jobReservation = new CoreReservation { ID = Guid.NewGuid() };
+			jobReservation.Properties.Add(new KeyValuePair<string, object>("Job ID", conflictingJobId.ToString()));
+			var otherReservation = new CoreReservation { ID = Guid.NewGuid() };
+
+			var error = CreateQuarantineError(
+				new QuarantinedUsagesOnSingleReservation
+				{
+					ReservationInstance = jobReservation,
+					QuarantinedUsages = new List<QuarantinedResourceUsageDefinition> { CreateQuarantinedUsage(resource.CoreResourceId, updatedReservationId) },
+				},
+				new QuarantinedUsagesOnSingleReservation
+				{
+					ReservationInstance = otherReservation,
+					QuarantinedUsages = new List<QuarantinedResourceUsageDefinition> { CreateQuarantinedUsage(resource.CoreResourceId, updatedReservationId) },
+				});
+
+			var result = new ResourceManagerTraceDataHandler((MediaOpsPlanApi)api).Translate(new[] { error });
+
+			var notAvailable = result[updatedReservationId].ErrorData.OfType<JobResourceNotAvailableError>().Single();
+			Assert.AreEqual(resource.Id, notAvailable.ResourceId, "Expected the DOM resource id to be reported.");
+			CollectionAssert.AreEqual(new[] { conflictingJobId }, notAvailable.ConflictingJobIds.ToArray(), "Expected only the booking of a job to be reported as conflicting job.");
+			Assert.AreEqual(
+				$"Resource '{resource.Name}' is not available during the requested time range. It is already in use by 2 other booking(s).",
+				notAvailable.ErrorMessage,
+				"Expected the error message to count all conflicting bookings.");
+		}
+
+		[TestMethod]
+		public void Translate_Quarantine_OnlyConflictInformation_ReportsResourceAndConflictingJob()
+		{
+			var (api, resource) = CreateContextWithResource();
+			var updatedReservationId = Guid.NewGuid();
+			var conflictingJobId = Guid.NewGuid();
+
+			var conflictingReservation = new CoreReservation { ID = Guid.NewGuid() };
+			conflictingReservation.Properties.Add(new KeyValuePair<string, object>("Job ID", conflictingJobId.ToString()));
+
+			var usage = CreateQuarantinedUsage(resource.CoreResourceId, updatedReservationId);
+			var error = CreateQuarantineError();
+			error.ConflictInformation = new ConflictResult
+			{
+				ConflictingUsages = new List<UsageOnSingleReservation>
+				{
+					new UsageOnSingleReservation(usage.QuarantinedResourceUsage, usage.QuarantineTriggers, conflictingReservation),
+				},
+			};
+
+			var result = new ResourceManagerTraceDataHandler((MediaOpsPlanApi)api).Translate(new[] { error });
+
+			var notAvailable = result[updatedReservationId].ErrorData.OfType<JobResourceNotAvailableError>().Single();
+			Assert.AreEqual(resource.Id, notAvailable.ResourceId, "Expected the DOM resource id to be reported.");
+			CollectionAssert.AreEqual(new[] { conflictingJobId }, notAvailable.ConflictingJobIds.ToArray(), "Expected the conflicting job to be reported.");
+		}
+
+		[TestMethod]
 		public void Translate_ResourceCapacityInvalid_EmitsInvalidCapacityWithIds()
 		{
 			var (api, resource) = CreateContextWithResource();
