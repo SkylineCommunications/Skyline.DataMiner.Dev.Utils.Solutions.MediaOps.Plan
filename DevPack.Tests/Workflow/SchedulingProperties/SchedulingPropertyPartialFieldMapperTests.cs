@@ -28,7 +28,7 @@ namespace RT_MediaOps.Plan.Workflow.SchedulingProperties
 		[TestMethod]
 		public void CreateSelectedFields_SelectsEachDomFieldOnceAndAlwaysThePropertyType()
 		{
-			var selectedFields = SchedulingPropertyPartialFieldMapper.CreateSelectedFields(new FieldExposer[] { PropertyExposers.Name, PropertyExposers.Order, PropertyExposers.Name, PropertyExposers.Id });
+			var selectedFields = SchedulingPropertyPartialFieldMapper.Instance.CreateSelectedFields(new FieldExposer[] { PropertyExposers.Name, PropertyExposers.Order, PropertyExposers.Name, PropertyExposers.Id });
 
 			CollectionAssert.AreEquivalent(
 				new[] { FieldName(PropertyInfo.PropertyType), FieldName(PropertyInfo.Name), FieldName(Layout.Order) },
@@ -40,14 +40,14 @@ namespace RT_MediaOps.Plan.Workflow.SchedulingProperties
 		{
 			CollectionAssert.AreEqual(
 				new[] { FieldName(PropertyInfo.PropertyType) },
-				SchedulingPropertyPartialFieldMapper.CreateSelectedFields(new[] { PropertyExposers.Id }).Fields.Select(x => x.FieldName).ToList());
+				SchedulingPropertyPartialFieldMapper.Instance.CreateSelectedFields(new[] { PropertyExposers.Id }).Fields.Select(x => x.FieldName).ToList());
 		}
 
 		[TestMethod]
 		public void CreateSelectedFields_SupportsEveryExposer()
 		{
-			CollectionAssert.AreEquivalent(AllFields.Select(x => x.fieldName).ToList(), SchedulingPropertyPartialFieldMapper.SupportedFieldNames.ToList());
-			Assert.AreEqual(AllFields.Length, SchedulingPropertyPartialFieldMapper.CreateSelectedFields(AllFields).Fields.Count());
+			CollectionAssert.AreEquivalent(AllFields.Select(x => x.fieldName).ToList(), SchedulingPropertyPartialFieldMapper.Instance.SupportedFieldNames.ToList());
+			Assert.AreEqual(AllFields.Length, SchedulingPropertyPartialFieldMapper.Instance.CreateSelectedFields(AllFields).Fields.Count());
 		}
 
 		[TestMethod]
@@ -55,8 +55,8 @@ namespace RT_MediaOps.Plan.Workflow.SchedulingProperties
 		{
 			var unknownField = new Exposer<Property, string>(x => x.Name, "Unknown");
 
-			Assert.ThrowsException<NotSupportedException>(() => SchedulingPropertyPartialFieldMapper.CreateSelectedFields(new[] { unknownField }));
-			Assert.ThrowsException<NotSupportedException>(() => SchedulingPropertyPartialFieldMapper.CreateSelectedFields(new[] { JobExposers.Name }));
+			Assert.ThrowsException<NotSupportedException>(() => SchedulingPropertyPartialFieldMapper.Instance.CreateSelectedFields(new[] { unknownField }));
+			Assert.ThrowsException<NotSupportedException>(() => SchedulingPropertyPartialFieldMapper.Instance.CreateSelectedFields(new[] { JobExposers.Name }));
 		}
 
 		[TestMethod]
@@ -64,7 +64,7 @@ namespace RT_MediaOps.Plan.Workflow.SchedulingProperties
 		{
 			var nameWithWrongType = new Exposer<Property, int>(x => x.Name.Length, PropertyExposers.Name.fieldName);
 
-			Assert.ThrowsException<NotSupportedException>(() => SchedulingPropertyPartialFieldMapper.CreateSelectedFields(new[] { nameWithWrongType }));
+			Assert.ThrowsException<NotSupportedException>(() => SchedulingPropertyPartialFieldMapper.Instance.CreateSelectedFields(new[] { nameWithWrongType }));
 		}
 
 		[TestMethod]
@@ -146,7 +146,7 @@ namespace RT_MediaOps.Plan.Workflow.SchedulingProperties
 
 		private static IReadOnlyList<Skyline.DataMiner.SDM.PartialObject<Property>> CreatePartialProperties(IEnumerable<PartialObject<DomInstance, DomInstanceId>> domPartialObjects, params FieldExposer[] fields)
 		{
-			return SchedulingPropertyPartialFieldMapper.CreatePartialProperties(domPartialObjects, fields);
+			return SchedulingPropertyPartialFieldMapper.Instance.CreatePartialObjects(null, domPartialObjects, fields);
 		}
 
 		private static string FieldName(FieldDescriptorID descriptor)
