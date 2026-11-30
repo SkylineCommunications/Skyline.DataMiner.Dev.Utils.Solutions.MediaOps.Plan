@@ -4,6 +4,8 @@ namespace RT_MediaOps.Plan.RST.Resources
 	using System.Collections.Generic;
 	using System.Linq;
 
+	using RT_MediaOps.Plan.Querying;
+
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.Apps.ManagerStore.Select;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
@@ -57,6 +59,12 @@ namespace RT_MediaOps.Plan.RST.Resources
 					FieldName(Properties.PropertyValue),
 				},
 				selectedFields.Fields.Select(x => x.FieldName).ToList());
+		}
+
+		[TestMethod]
+		public void CreateSelectedFields_SupportsEveryPublicExposer()
+		{
+			PartialFieldMapperAssert.SupportsEveryPublicExposer(ResourcePartialFieldMapper.Instance, typeof(ResourceExposers), typeof(ElementResourceExposers), typeof(ServiceResourceExposers), typeof(VirtualFunctionResourceExposers));
 		}
 
 		[TestMethod]
