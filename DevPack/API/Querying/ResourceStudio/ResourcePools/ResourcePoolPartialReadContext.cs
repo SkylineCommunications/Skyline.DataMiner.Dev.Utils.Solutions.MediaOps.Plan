@@ -16,9 +16,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	/// <summary>
 	/// Holds what is known about one resource pool during a partial read: the selected fields of the resource pool DOM
 	/// instance and, when needed, the full instance. Values of sections that occur multiple times (the pool links and
-	/// the capabilities) are returned by DOM as one list per field, so they are combined per section by position. When
-	/// the lists don't line up (e.g. a field that isn't filled in on every section), the full resource pool DOM instance
-	/// is used instead.
+	/// the capabilities) are returned by DOM as one flat list per field, without the section they belong to. Every field
+	/// of these sections is optional, so equal list lengths don't prove that the values belong to the same sections, and
+	/// sections without any of the selected fields are not returned at all. Values that must be matched per section are
+	/// therefore only combined from the partial instance when the result doesn't depend on the section structure;
+	/// otherwise the full resource pool DOM instance is used.
 	/// </summary>
 	internal sealed class ResourcePoolPartialReadContext : DomPartialReadContext
 	{
@@ -32,15 +34,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		/// </summary>
 		public ResourcepoolInstance FullInstance { get; set; }
 
+		/// <summary>
+		/// Gets whether the selection types can be read without knowing which link they belong to: when there are no
+		/// links with a resource pool, or when no link has a selection type (so every link is <see cref="ResourceSelectionType.Manual"/>).
+		/// </summary>
 		public bool CanCombineLinkSelectionTypes()
 		{
-			return GetValues<Guid>(Links.LinkedResourcePool).Count == GetValues<int>(Links.ResourceSelectionType).Count;
-		}
-
-		public bool CanCombineCapabilityIds()
-		{
-			// A capability section without a profile parameter is still a capability (with an empty ID) in a full read.
-			return GetValues<string>(Capabilities.ProfileParameterID).Count >= GetValues<string>(Capabilities.StringValue).Count;
+			return !GetValues<Guid>(Links.LinkedResourcePool).Any(x => x != Guid.Empty)
+				|| GetValues<int>(Links.ResourceSelectionType).Count == 0;
 		}
 
 		/// <summary>
@@ -74,27 +75,21 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 					.ToList();
 			}
 
-			var poolIds = GetValues<Guid>(Links.LinkedResourcePool);
-			var types = GetValues<int>(Links.ResourceSelectionType);
-
-			return poolIds
-				.Select((poolId, i) => (PoolId: poolId, Type: (Resourceselectiontype?)types[i]))
-				.Where(x => x.PoolId != Guid.Empty)
-				.Select(x => MapSelectionType(x.Type))
+			// Only reached when no link has a selection type, see CanCombineLinkSelectionTypes.
+			return GetValues<Guid>(Links.LinkedResourcePool)
+				.Where(x => x != Guid.Empty)
+				.Select(_ => MapSelectionType(null))
 				.ToList();
 		}
 
 		/// <summary>
 		/// Gets the profile parameter of every capability, as <see cref="ResourcePoolExposers.Capabilities.CapabilityId"/> returns them.
+		/// Always read from the full instance: a capability without (a valid) profile parameter has an empty ID in a full
+		/// read, and the partial instance can't tell how many capability sections there are.
 		/// </summary>
 		public IEnumerable<Guid> GetCapabilityIds()
 		{
-			if (FullInstance != null)
-			{
-				return FullInstance.ResourcePoolCapabilities.Select(x => x.ProfileParameterId).ToList();
-			}
-
-			return GetValues<string>(Capabilities.ProfileParameterID).Select(ParseId).ToList();
+			return FullInstance?.ResourcePoolCapabilities.Select(x => x.ProfileParameterId).ToList() ?? new List<Guid>();
 		}
 
 		/// <summary>
@@ -108,11 +103,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			return GetValues<string>(Capabilities.StringValue)
 				.SelectMany(x => new ResourcePoolCapabilitiesSection { StringValue = x }.DiscreteValues.Distinct())
 				.ToList();
-		}
-
-		private static Guid ParseId(string value)
-		{
-			return !String.IsNullOrEmpty(value) && Guid.TryParse(value, out var id) ? id : Guid.Empty;
 		}
 
 		private static ResourceSelectionType MapSelectionType(Resourceselectiontype? type)

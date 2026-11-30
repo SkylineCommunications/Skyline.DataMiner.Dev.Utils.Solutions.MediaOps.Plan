@@ -19,7 +19,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	/// <summary>
 	/// Maps the <see cref="ResourcePoolExposers"/> that can be selected in a partial read to the DOM fields they are read
 	/// from, and converts those values the same way <see cref="ResourcePool"/> does when it parses a full DOM instance.
-	/// Fields of the pool links and the capabilities, sections that occur multiple times, return a list of values.
+	/// Fields of the pool links and the capabilities, sections that occur multiple times, return a list of values. When
+	/// these values can't be matched to their section from the partial instance, they are read from the full instance.
 	/// </summary>
 	internal sealed class ResourcePoolPartialFieldMapper : DomPartialFieldMapper<ResourcePool, ResourcePoolPartialReadContext>
 	{
@@ -38,8 +39,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			[ResourcePoolExposers.LinkedResourcePools.LinkedResourcePoolId.fieldName] = PartialField.Collection(x => x.GetLinkedResourcePoolIds(), Links.LinkedResourcePool),
 			[ResourcePoolExposers.LinkedResourcePools.SelectionType.fieldName] = PartialField.Collection(x => x.GetLinkSelectionTypes(), Links.LinkedResourcePool, Links.ResourceSelectionType)
 				.WithCanCombineSections(x => x.CanCombineLinkSelectionTypes()),
-			[ResourcePoolExposers.Capabilities.CapabilityId.fieldName] = PartialField.Collection(x => x.GetCapabilityIds(), Capabilities.ProfileParameterID, Capabilities.StringValue)
-				.WithCanCombineSections(x => x.CanCombineCapabilityIds()),
+			[ResourcePoolExposers.Capabilities.CapabilityId.fieldName] = PartialField.Collection(x => x.GetCapabilityIds())
+				.WithCanCombineSections(_ => false),
 			[ResourcePoolExposers.Capabilities.Discretes.fieldName] = PartialField.Collection(x => x.GetCapabilityDiscretes(), Capabilities.StringValue),
 		};
 
@@ -57,18 +58,22 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			return new ResourcePoolPartialReadContext(domPartialObject);
 		}
 
-		protected override void LoadFullInstances(MediaOpsPlanApi planApi, IReadOnlyList<ResourcePoolPartialReadContext> contexts)
+		protected override IReadOnlyCollection<ResourcePoolPartialReadContext> LoadFullInstances(MediaOpsPlanApi planApi, IReadOnlyList<ResourcePoolPartialReadContext> contexts)
 		{
 			var instancesById = planApi.DomHelpers.SlcResourceStudioHelper.GetResourcePools(contexts.Select(x => x.Id).ToList())
 				.ToDictionary(x => x.ID.Id);
 
+			var loaded = new List<ResourcePoolPartialReadContext>(contexts.Count);
 			foreach (var context in contexts)
 			{
 				if (instancesById.TryGetValue(context.Id, out var instance))
 				{
 					context.FullInstance = instance;
+					loaded.Add(context);
 				}
 			}
+
+			return loaded;
 		}
 
 		private static PartialField HasValue(FieldDescriptorID descriptor)
