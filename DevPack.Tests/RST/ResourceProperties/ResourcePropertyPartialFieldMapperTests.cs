@@ -4,6 +4,8 @@ namespace RT_MediaOps.Plan.RST.ResourceProperties
 	using System.Collections.Generic;
 	using System.Linq;
 
+	using RT_MediaOps.Plan.Querying;
+
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.Apps.ManagerStore.Select;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
@@ -27,6 +29,12 @@ namespace RT_MediaOps.Plan.RST.ResourceProperties
 		public void CreateSelectedFields_OnlyId_SelectsStatus()
 		{
 			CollectionAssert.AreEqual(new[] { "StatusId" }, ResourcePropertyPartialFieldMapper.Instance.CreateSelectedFields(new[] { ResourcePropertyExposers.Id }).Fields.Select(x => x.FieldName).ToList());
+		}
+
+		[TestMethod]
+		public void CreateSelectedFields_SupportsEveryPublicExposer()
+		{
+			PartialFieldMapperAssert.SupportsEveryPublicExposer(ResourcePropertyPartialFieldMapper.Instance, typeof(ResourcePropertyExposers));
 		}
 
 		[TestMethod]
