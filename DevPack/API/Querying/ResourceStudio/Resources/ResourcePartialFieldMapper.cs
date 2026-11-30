@@ -58,18 +58,22 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			return context.DomType.HasValue;
 		}
 
-		protected override void LoadFullInstances(MediaOpsPlanApi planApi, IReadOnlyList<ResourcePartialReadContext> contexts)
+		protected override IReadOnlyCollection<ResourcePartialReadContext> LoadFullInstances(MediaOpsPlanApi planApi, IReadOnlyList<ResourcePartialReadContext> contexts)
 		{
 			var instancesById = planApi.DomHelpers.SlcResourceStudioHelper.GetResources(contexts.Select(x => x.Id).ToList())
 				.ToDictionary(x => x.ID.Id);
 
+			var loaded = new List<ResourcePartialReadContext>(contexts.Count);
 			foreach (var context in contexts)
 			{
 				if (instancesById.TryGetValue(context.Id, out var instance))
 				{
 					context.FullInstance = instance;
+					loaded.Add(context);
 				}
 			}
+
+			return loaded;
 		}
 
 		private static Dictionary<string, PartialField> CreateFields(Func<IReadOnlyCollection<Guid>, IEnumerable<Guid>> readRangeCapacityIds)

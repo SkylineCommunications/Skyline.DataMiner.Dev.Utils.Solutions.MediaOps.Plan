@@ -180,22 +180,37 @@ namespace RT_MediaOps.Plan.RST.Resources
 		}
 
 		[TestMethod]
+		public void CreatePartialResource_NullMetadata_IsHandledLikeMissingMetadata()
+		{
+			var element = CreatePartialResource(CreateDomPartialObject(Guid.NewGuid(), ResourceType.Element, Metadata("null"), Field<string>(ResourceInfo.Element, "101/201")), TypeSpecificFields);
+			var elementWithoutElement = CreatePartialResource(CreateDomPartialObject(Guid.NewGuid(), ResourceType.Element, Metadata("null")), TypeSpecificFields);
+			var virtualFunction = CreatePartialResource(CreateDomPartialObject(Guid.NewGuid(), ResourceType.VirtualFunction, Metadata("null")), TypeSpecificFields);
+
+			AssertTypeSpecificFields(element, elementAgent: 101, element: 201);
+			AssertTypeSpecificFields(elementWithoutElement, elementAgent: 0, element: 0);
+			AssertTypeSpecificFields(virtualFunction, functionAgent: 0, functionElement: 0, functionId: Guid.Empty, functionTableIndex: null);
+		}
+
+		[TestMethod]
 		public void CreatePartialResource_CapabilitySections_AreParsedLikeAFullRead()
 		{
 			var location = Guid.NewGuid();
 			var resolution = Guid.NewGuid();
 
-			// Discretes are unique per section, and a section without discretes stores an empty string.
-			var domPartialObject = CreateDomPartialObject(
+			// Without discretes, every capability section has a profile parameter, so the IDs don't need the full instance.
+			var ids = CreateDomPartialObject(
 				Guid.NewGuid(),
 				ResourceType.Unmanaged,
-				Fields(Capabilities.ProfileParameterID, location.ToString(), resolution.ToString(), "invalid"),
+				Fields(Capabilities.ProfileParameterID, location.ToString(), resolution.ToString(), "invalid"));
+
+			// Discretes are unique per section, and a section without discretes stores an empty string.
+			var discretes = CreateDomPartialObject(
+				Guid.NewGuid(),
+				ResourceType.Unmanaged,
 				Fields(Capabilities.StringValue, "USA;Belgium;USA", "4K;;USA", String.Empty));
 
-			var partialResource = CreatePartialResource(domPartialObject, ResourceExposers.Capabilities.CapabilityId, ResourceExposers.Capabilities.Discretes);
-
-			CollectionAssert.AreEqual(new[] { location, resolution, Guid.Empty }, partialResource.GetValues(ResourceExposers.Capabilities.CapabilityId).ToList());
-			CollectionAssert.AreEqual(new[] { "USA", "Belgium", "4K", "USA" }, partialResource.GetValues(ResourceExposers.Capabilities.Discretes).ToList());
+			CollectionAssert.AreEqual(new[] { location, resolution, Guid.Empty }, CreatePartialResource(ids, ResourceExposers.Capabilities.CapabilityId).GetValues(ResourceExposers.Capabilities.CapabilityId).ToList());
+			CollectionAssert.AreEqual(new[] { "USA", "Belgium", "4K", "USA" }, CreatePartialResource(discretes, ResourceExposers.Capabilities.Discretes).GetValues(ResourceExposers.Capabilities.Discretes).ToList());
 		}
 
 		[TestMethod]
@@ -204,17 +219,20 @@ namespace RT_MediaOps.Plan.RST.Resources
 			var channel = Guid.NewGuid();
 			var format = Guid.NewGuid();
 
-			// The second property has no value, which a full read skips for the values but not for the IDs.
-			var domPartialObject = CreateDomPartialObject(
+			// Without values, every property section has a property, so the IDs don't need the full instance.
+			var ids = CreateDomPartialObject(
 				Guid.NewGuid(),
 				ResourceType.Unmanaged,
-				Fields(Properties.Property, channel, format),
+				Fields(Properties.Property, channel, format));
+
+			// Sections without a value are skipped for the values, like a full read.
+			var values = CreateDomPartialObject(
+				Guid.NewGuid(),
+				ResourceType.Unmanaged,
 				Fields(Properties.PropertyValue, "VRT"));
 
-			var partialResource = CreatePartialResource(domPartialObject, ResourceExposers.Properties.PropertyId, ResourceExposers.Properties.Value);
-
-			CollectionAssert.AreEqual(new[] { channel, format }, partialResource.GetValues(ResourceExposers.Properties.PropertyId).ToList());
-			CollectionAssert.AreEqual(new[] { "VRT" }, partialResource.GetValues(ResourceExposers.Properties.Value).ToList());
+			CollectionAssert.AreEqual(new[] { channel, format }, CreatePartialResource(ids, ResourceExposers.Properties.PropertyId).GetValues(ResourceExposers.Properties.PropertyId).ToList());
+			CollectionAssert.AreEqual(new[] { "VRT" }, CreatePartialResource(values, ResourceExposers.Properties.Value).GetValues(ResourceExposers.Properties.Value).ToList());
 		}
 
 		[TestMethod]
@@ -228,9 +246,7 @@ namespace RT_MediaOps.Plan.RST.Resources
 			var domPartialObject = CreateDomPartialObject(
 				Guid.NewGuid(),
 				ResourceType.Unmanaged,
-				Fields(Capacities.ProfileParameterID, range.ToString(), number.ToString(), otherNumber.ToString()),
-				Fields(Capacities.DoubleMaxValue, 10d, 20d, 30d),
-				Fields(Capacities.DoubleMinValue, 5d));
+				Fields(Capacities.ProfileParameterID, range.ToString(), number.ToString(), otherNumber.ToString()));
 
 			var mapper = new ResourcePartialFieldMapper(ids =>
 			{
@@ -247,24 +263,26 @@ namespace RT_MediaOps.Plan.RST.Resources
 		[TestMethod]
 		public void CreatePartialResource_SectionsThatCantBeCombined_ReadTheFullInstance()
 		{
-			// One of the two capability sections has no profile parameter, so the IDs can't be matched to the sections by position.
-			var capabilities = CreateDomPartialObject(
-				Guid.NewGuid(),
-				ResourceType.Unmanaged,
-				Fields(Capabilities.ProfileParameterID, Guid.NewGuid().ToString()),
-				Fields(Capabilities.StringValue, "A", "B"));
+			var cases = new (FieldExposer Field, PartialObject<DomInstance, DomInstanceId> DomPartialObject)[]
+			{
+				// One of the two capability sections has no profile parameter.
+				(ResourceExposers.Capabilities.CapabilityId, CreateDomPartialObject(Guid.NewGuid(), ResourceType.Unmanaged, Fields(Capabilities.ProfileParameterID, Guid.NewGuid().ToString()), Fields(Capabilities.StringValue, "A", "B"))),
 
-			// The property ID is missing on the section that has a value.
-			var properties = CreateDomPartialObject(
-				Guid.NewGuid(),
-				ResourceType.Unmanaged,
-				Fields(Properties.PropertyValue, "VRT"));
+				// An ID-only section followed by a section without ID has as many IDs as values.
+				(ResourceExposers.Capabilities.CapabilityId, CreateDomPartialObject(Guid.NewGuid(), ResourceType.Unmanaged, Fields(Capabilities.ProfileParameterID, Guid.NewGuid().ToString()), Fields(Capabilities.StringValue, "A"))),
+				(ResourceExposers.Capacities.CapacityId, CreateDomPartialObject(Guid.NewGuid(), ResourceType.Unmanaged, Fields(Capacities.ProfileParameterID, Guid.NewGuid().ToString()), Fields(Capacities.DoubleMaxValue, 10d))),
+				(ResourceExposers.Capacities.CapacityId, CreateDomPartialObject(Guid.NewGuid(), ResourceType.Unmanaged, Fields(Capacities.ProfileParameterID, Guid.NewGuid().ToString()), Fields(Capacities.DoubleMinValue, 1d))),
+				(ResourceExposers.Properties.PropertyId, CreateDomPartialObject(Guid.NewGuid(), ResourceType.Unmanaged, Fields(Properties.Property, Guid.NewGuid()), Fields(Properties.PropertyValue, "VRT"))),
 
-			var capabilitiesException = Assert.ThrowsException<InvalidOperationException>(() => CreatePartialResource(capabilities, ResourceExposers.Capabilities.CapabilityId));
-			var propertiesException = Assert.ThrowsException<InvalidOperationException>(() => CreatePartialResource(properties, ResourceExposers.Properties.PropertyId));
+				// The property ID is missing on the section that has a value.
+				(ResourceExposers.Properties.PropertyId, CreateDomPartialObject(Guid.NewGuid(), ResourceType.Unmanaged, Fields(Properties.PropertyValue, "VRT"))),
+			};
 
-			StringAssert.Contains(capabilitiesException.Message, "full resource DOM instance");
-			StringAssert.Contains(propertiesException.Message, "full resource DOM instance");
+			foreach (var (field, domPartialObject) in cases)
+			{
+				var exception = Assert.ThrowsException<InvalidOperationException>(() => CreatePartialResource(domPartialObject, field), field.fieldName);
+				StringAssert.Contains(exception.Message, "full resource DOM instance");
+			}
 		}
 
 		private static FieldExposer[] TypeSpecificFields => new FieldExposer[]

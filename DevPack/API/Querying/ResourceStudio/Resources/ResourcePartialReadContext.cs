@@ -6,6 +6,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 	using Skyline.DataMiner.Core.DataMinerSystem.Common;
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
+	using Skyline.DataMiner.Net.Sections;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API.Querying;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcResource_Studio;
 
@@ -20,8 +21,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	/// <summary>
 	/// Holds what is known about one resource during a partial read: the selected fields of the resource DOM instance
 	/// and, when the selected fields need them, the data stored outside that instance. Values of sections that occur
-	/// multiple times are returned by DOM as one list per field, so they are combined per section by position. When the
-	/// lists don't line up (e.g. a section without a profile parameter), the full resource DOM instance is used instead.
+	/// multiple times are returned by DOM as one list per field, without telling which section a value belongs to. The
+	/// IDs of those sections are therefore only read from the selected fields when they provably have one value per
+	/// section; otherwise (e.g. a section without a profile parameter) the full resource DOM instance is used instead.
 	/// </summary>
 	internal sealed class ResourcePartialReadContext : DomPartialReadContext
 	{
@@ -67,7 +69,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				{
 					// Same as ResourceInternalPropertiesSection.Metadata: invalid or missing metadata results in empty metadata.
 					var json = PartialObject.TryGetValue<string>(ResourceInternalProperties.ResourceMetadata, out var value) ? value : null;
-					metadata = ResourceMetadata.TryDeserialize(json, out var parsed) ? parsed : new ResourceMetadata();
+					// "null" deserializes to null, which a full read handles the same way as missing metadata.
+					metadata = ResourceMetadata.TryDeserialize(json, out var parsed) && parsed != null ? parsed : new ResourceMetadata();
 				}
 
 				return metadata;
@@ -120,21 +123,17 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 		public bool CanCombineCapabilities()
 		{
-			// Every capability section created by the API has a string value, so fewer profile parameters means a section without one.
-			return GetValues<string>(Capabilities.ProfileParameterID).Count >= GetValues<string>(Capabilities.StringValue).Count;
+			return HasNoValues<string>(Capabilities.StringValue);
 		}
 
 		public bool CanCombineCapacities()
 		{
-			var idCount = GetValues<string>(Capacities.ProfileParameterID).Count;
-
-			return idCount >= GetValues<double>(Capacities.DoubleMaxValue).Count
-				&& idCount >= GetValues<double>(Capacities.DoubleMinValue).Count;
+			return HasNoValues<double>(Capacities.DoubleMaxValue) && HasNoValues<double>(Capacities.DoubleMinValue);
 		}
 
 		public bool CanCombineProperties()
 		{
-			return GetValues<Guid>(Properties.Property).Count >= GetValues<string>(Properties.PropertyValue).Count;
+			return HasNoValues<string>(Properties.PropertyValue);
 		}
 
 		public IEnumerable<Guid> GetResourcePoolIds()
@@ -276,6 +275,17 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			return String.IsNullOrWhiteSpace(value)
 				? Enumerable.Empty<string>()
 				: value.Split(new[] { ";" }, StringSplitOptions.RemoveEmptyEntries);
+		}
+
+		/// <summary>
+		/// Gets whether a field that is optional in a section, next to the ID of that section, has no values. DOM returns
+		/// the values of every field as a separate list, so when such a field has values, a section with that field but
+		/// without an ID can't be told apart from a section with an ID, whatever the number of values in each list.
+		/// When it has no values, every section that has a value (all fields of the section are selected) has an ID.
+		/// </summary>
+		private bool HasNoValues<TValue>(FieldDescriptorID descriptor)
+		{
+			return GetValues<TValue>(descriptor).Count == 0;
 		}
 
 		private List<Guid> GetCapacitySectionIds()
