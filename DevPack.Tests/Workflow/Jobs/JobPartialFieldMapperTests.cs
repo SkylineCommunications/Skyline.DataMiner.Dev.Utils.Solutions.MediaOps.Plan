@@ -21,7 +21,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		[TestMethod]
 		public void CreateSelectedFields_SelectsEachDomFieldOnceIncludingFallbacks()
 		{
-			var selectedFields = JobPartialFieldMapper.CreateSelectedFields(new FieldExposer[] { JobExposers.Start, JobExposers.PreRollStart, JobExposers.Duration, JobExposers.Name });
+			var selectedFields = JobPartialFieldMapper.Instance.CreateSelectedFields(new FieldExposer[] { JobExposers.Start, JobExposers.PreRollStart, JobExposers.Duration, JobExposers.Name });
 
 			CollectionAssert.AreEquivalent(
 				new[] { FieldName(JobInfo.JobStart), FieldName(JobInfo.Preroll), FieldName(JobInfo.JobEnd), FieldName(JobInfo.JobName) },
@@ -33,19 +33,19 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		{
 			var publicExposers = GetPublicExposers(typeof(JobExposers)).ToList();
 
-			CollectionAssert.AreEquivalent(publicExposers.Select(x => x.fieldName).ToList(), JobPartialFieldMapper.SupportedFieldNames.ToList());
+			CollectionAssert.AreEquivalent(publicExposers.Select(x => x.fieldName).ToList(), JobPartialFieldMapper.Instance.SupportedFieldNames.ToList());
 
 			foreach (var exposer in publicExposers)
 			{
-				JobPartialFieldMapper.CreateSelectedFields(new[] { exposer });
+				JobPartialFieldMapper.Instance.CreateSelectedFields(new[] { exposer });
 			}
 		}
 
 		[TestMethod]
 		public void CreateSelectedFields_StateOrOnlyId_SelectsStatus()
 		{
-			CollectionAssert.AreEqual(new[] { "StatusId" }, JobPartialFieldMapper.CreateSelectedFields(new[] { JobExposers.State }).Fields.Select(x => x.FieldName).ToList());
-			CollectionAssert.AreEqual(new[] { "StatusId" }, JobPartialFieldMapper.CreateSelectedFields(new[] { JobExposers.Id }).Fields.Select(x => x.FieldName).ToList());
+			CollectionAssert.AreEqual(new[] { "StatusId" }, JobPartialFieldMapper.Instance.CreateSelectedFields(new[] { JobExposers.State }).Fields.Select(x => x.FieldName).ToList());
+			CollectionAssert.AreEqual(new[] { "StatusId" }, JobPartialFieldMapper.Instance.CreateSelectedFields(new[] { JobExposers.Id }).Fields.Select(x => x.FieldName).ToList());
 		}
 
 		[TestMethod]
@@ -53,15 +53,15 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		{
 			var unknownField = new Exposer<Job, string>(x => x.Name, "Unknown");
 
-			Assert.ThrowsException<NotSupportedException>(() => JobPartialFieldMapper.CreateSelectedFields(new[] { unknownField }));
-			Assert.ThrowsException<NotSupportedException>(() => JobPartialFieldMapper.CreateSelectedFields(new[] { ResourceExposers.Name }));
+			Assert.ThrowsException<NotSupportedException>(() => JobPartialFieldMapper.Instance.CreateSelectedFields(new[] { unknownField }));
+			Assert.ThrowsException<NotSupportedException>(() => JobPartialFieldMapper.Instance.CreateSelectedFields(new[] { ResourceExposers.Name }));
 		}
 
 		[TestMethod]
 		public void CreateSelectedFields_WrongExposerType_ThrowsNotSupportedException()
 		{
 			var nameWithWrongType = new Exposer<Job, int>(x => x.Name.Length, JobExposers.Name.fieldName);
-			Assert.ThrowsException<NotSupportedException>(() => JobPartialFieldMapper.CreateSelectedFields(new[] { nameWithWrongType }));
+			Assert.ThrowsException<NotSupportedException>(() => JobPartialFieldMapper.Instance.CreateSelectedFields(new[] { nameWithWrongType }));
 		}
 
 		[TestMethod]
@@ -79,7 +79,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		[TestMethod]
 		public void CreateSelectedFields_MultiSectionAndExternalFields_SelectTheFieldsTheyAreCombinedFrom()
 		{
-			var selectedFields = JobPartialFieldMapper.CreateSelectedFields(new FieldExposer[] { JobExposers.ResourcePools, JobExposers.Errors.Message, JobExposers.Capabilities.CapabilityId });
+			var selectedFields = JobPartialFieldMapper.Instance.CreateSelectedFields(new FieldExposer[] { JobExposers.ResourcePools, JobExposers.Errors.Message, JobExposers.Capabilities.CapabilityId });
 
 			CollectionAssert.AreEquivalent(
 				new[]
@@ -211,7 +211,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 				Fields(SlcWorkflowIds.Sections.Nodes.NodeConfigurationStatus, (int)SlcWorkflowIds.Enums.Nodeconfigurationstatus.AllValuesProvided));
 
 			var exception = Assert.ThrowsException<InvalidOperationException>(() => CreatePartialJob(domPartialObject, JobExposers.Nodes.ConfigurationState));
-			StringAssert.Contains(exception.Message, "stored outside the job DOM instance");
+			StringAssert.Contains(exception.Message, "full job DOM instance");
 		}
 
 		[TestMethod]
@@ -227,7 +227,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 
 		private static Skyline.DataMiner.SDM.PartialObject<Job> CreatePartialJob(PartialObject<DomInstance, DomInstanceId> domPartialObject, params FieldExposer[] fields)
 		{
-			return JobPartialFieldMapper.CreatePartialJobs(null, new[] { domPartialObject }, fields).Single();
+			return JobPartialFieldMapper.Instance.CreatePartialObjects(null, new[] { domPartialObject }, fields).Single();
 		}
 
 		private static IEnumerable<FieldExposer> GetPublicExposers(Type type)

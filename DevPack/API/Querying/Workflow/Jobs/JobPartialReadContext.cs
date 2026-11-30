@@ -7,6 +7,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Net.Sections;
+	using Skyline.DataMiner.Solutions.MediaOps.Plan.API.Querying;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Extensions;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.Core;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcWorkflow;
@@ -21,16 +22,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	/// times are returned by DOM as one list per field, so they are combined per section by position. When the lists
 	/// don't line up (e.g. a field that isn't filled in on every section), the full job DOM instance is used instead.
 	/// </summary>
-	internal sealed class JobPartialReadContext
+	internal sealed class JobPartialReadContext : DomPartialReadContext
 	{
 		public JobPartialReadContext(DomPartialObject partialObject)
+			: base(partialObject)
 		{
-			PartialObject = partialObject ?? throw new ArgumentNullException(nameof(partialObject));
 		}
-
-		public DomPartialObject PartialObject { get; }
-
-		public Guid JobId => PartialObject.Id.Id;
 
 		/// <summary>
 		/// Gets or sets the full job DOM instance, only read when the selected multi-section values can't be combined.
@@ -98,7 +95,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 			var filter = new ANDFilterElement<PropertySettingCollection>(
 				PropertySettingCollectionExposers.Scope.Equal(PropertySettingsContext.MediaOpsScope),
-				new ORFilterElement<PropertySettingCollection>(contexts.Select(x => PropertySettingCollectionExposers.LinkedObjectId.Equal(x.JobId.ToString())).ToArray()));
+				new ORFilterElement<PropertySettingCollection>(contexts.Select(x => PropertySettingCollectionExposers.LinkedObjectId.Equal(x.Id.ToString())).ToArray()));
 
 			var ownerCollections = new Dictionary<string, PropertySettingCollection>(StringComparer.OrdinalIgnoreCase);
 			foreach (var collection in planApi.PropertySettingCollections.Read(filter))
@@ -111,7 +108,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 			foreach (var context in contexts)
 			{
-				if (ownerCollections.TryGetValue(context.JobId.ToString(), out var collection))
+				if (ownerCollections.TryGetValue(context.Id.ToString(), out var collection))
 				{
 					context.PropertyIds = collection.PropertySettings.Select(x => x.Id).ToList();
 				}
@@ -218,11 +215,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		{
 			// Job ignores nodes of other types when it parses its node graph.
 			return type == Nodetype.Resource || type == Nodetype.ResourcePool;
-		}
-
-		private List<T> GetValues<T>(FieldDescriptorID descriptor)
-		{
-			return PartialObject.TryGetValues<T>(descriptor, out var values) && values != null ? values : new List<T>();
 		}
 
 		private IEnumerable<NodeValues> GetNodes(bool includeReferences, bool includeParentReferences, bool includeConfigurationStates)
