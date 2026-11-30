@@ -17,6 +17,18 @@
 	/// </summary>
 	internal class ConfigurationsRepository : Repository, IConfigurationsRepository
 	{
+		/// <summary>
+		/// The fields that can be selected in a partial read.
+		/// </summary>
+		internal static readonly ProjectionPartialReader<Configuration>.ProjectedField[] PartialFields =
+		{
+			ProjectionPartialReader<Configuration>.ProjectedField.Scalar(ConfigurationExposers.Id, x => x.Id),
+			ProjectionPartialReader<Configuration>.ProjectedField.Scalar(ConfigurationExposers.IsMandatory, x => x.IsMandatory),
+			ProjectionPartialReader<Configuration>.ProjectedField.Scalar(ConfigurationExposers.Name, x => x.Name),
+			ProjectionPartialReader<Configuration>.ProjectedField.Collection(DiscreteTextConfigurationExposers.Discretes, x => x is DiscreteTextConfiguration text ? text.Discretes.Select(d => d.Value) : Enumerable.Empty<string>()),
+			ProjectionPartialReader<Configuration>.ProjectedField.Collection(DiscreteNumberConfigurationExposers.Discretes, x => x is DiscreteNumberConfiguration number ? number.Discretes.Select(d => d.Value) : Enumerable.Empty<decimal>()),
+		};
+
 		private readonly ConfigurationFilterTranslator filterTranslator = new ConfigurationFilterTranslator();
 		private readonly ProjectionPartialReader<Configuration> partialReader;
 
@@ -26,7 +38,7 @@
 		/// <param name="planApi">The MediaOps Plan API instance.</param>
 		public ConfigurationsRepository(MediaOpsPlanApi planApi) : base(planApi)
 		{
-			partialReader = new ProjectionPartialReader<Configuration>(Read, ReadPaged);
+			partialReader = new ProjectionPartialReader<Configuration>(Read, ReadPaged, PartialFields);
 		}
 
 		/// <summary>

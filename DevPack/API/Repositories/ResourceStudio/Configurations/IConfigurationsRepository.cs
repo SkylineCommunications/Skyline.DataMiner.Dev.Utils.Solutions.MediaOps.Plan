@@ -9,7 +9,7 @@
 	/// <remarks>
 	/// Partial reads (<see cref="IPartialReadableRepository{T}.ReadPartial(IPartialQuery{T})"/>) support every
 	/// field of <see cref="ConfigurationExposers"/>, <see cref="DiscreteTextConfigurationExposers"/> and
-	/// <see cref="DiscreteNumberConfigurationExposers"/>. The configuration objects are stored as profile parameters, which can't be read partially,
+	/// <see cref="DiscreteNumberConfigurationExposers"/>; other fields throw a <see cref="System.NotSupportedException"/> before reading. The configuration objects are stored as profile parameters, which can't be read partially,
 	/// so they are read in full and the selected fields are projected from them. A partial read therefore has no performance
 	/// gain for this repository, but keeps the API the same as for the other repositories. The discretes are read with
 	/// <see cref="PartialObject{T}.GetValues{TField}(Net.Messages.SLDataGateway.DynamicListExposer{T, TField})"/>.
