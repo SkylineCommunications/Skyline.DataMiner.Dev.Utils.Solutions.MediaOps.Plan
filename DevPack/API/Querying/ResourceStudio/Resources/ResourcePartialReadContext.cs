@@ -6,7 +6,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 	using Skyline.DataMiner.Core.DataMinerSystem.Common;
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
-	using Skyline.DataMiner.Net.Sections;
+	using Skyline.DataMiner.Solutions.MediaOps.Plan.API.Querying;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcResource_Studio;
 
 	using Capabilities = Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcResource_Studio.SlcResource_StudioIds.Sections.ResourceCapabilities;
@@ -23,18 +23,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	/// multiple times are returned by DOM as one list per field, so they are combined per section by position. When the
 	/// lists don't line up (e.g. a section without a profile parameter), the full resource DOM instance is used instead.
 	/// </summary>
-	internal sealed class ResourcePartialReadContext
+	internal sealed class ResourcePartialReadContext : DomPartialReadContext
 	{
 		private ResourceMetadata metadata;
 
 		public ResourcePartialReadContext(DomPartialObject partialObject)
+			: base(partialObject)
 		{
-			PartialObject = partialObject ?? throw new ArgumentNullException(nameof(partialObject));
 		}
-
-		public DomPartialObject PartialObject { get; }
-
-		public Guid ResourceId => PartialObject.Id.Id;
 
 		/// <summary>
 		/// Gets the type of the resource, or <see langword="null"/> when a full read wouldn't return the resource because its type is missing or unknown.
@@ -292,9 +288,5 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			return GetValues<string>(Capacities.ProfileParameterID).Select(ParseProfileParameterId).ToList();
 		}
 
-		private List<T> GetValues<T>(FieldDescriptorID descriptor)
-		{
-			return PartialObject.TryGetValues<T>(descriptor, out var values) && values != null ? values : new List<T>();
-		}
 	}
 }
