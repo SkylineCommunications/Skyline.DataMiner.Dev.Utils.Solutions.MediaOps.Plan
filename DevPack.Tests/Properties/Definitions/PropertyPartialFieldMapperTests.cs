@@ -35,13 +35,13 @@ namespace RT_MediaOps.Plan.Properties.Definitions
 				.Select(x => x.fieldName)
 				.ToList();
 
-			CollectionAssert.AreEquivalent(exposerNames, PropertyPartialFieldMapper.SupportedFieldNames.ToList());
+			CollectionAssert.AreEquivalent(exposerNames, PropertyPartialFieldMapper.Instance.SupportedFieldNames.ToList());
 		}
 
 		[TestMethod]
 		public void CreateSelectedFields_SelectsEachDomFieldOnceAndAlwaysThePropertyType()
 		{
-			var selectedFields = PropertyPartialFieldMapper.CreateSelectedFields(new FieldExposer[] { PropertyExposers.Name, PropertyExposers.Order, PropertyExposers.Name });
+			var selectedFields = PropertyPartialFieldMapper.Instance.CreateSelectedFields(new FieldExposer[] { PropertyExposers.Name, PropertyExposers.Order, PropertyExposers.Name });
 
 			CollectionAssert.AreEquivalent(
 				new[] { FieldName(PropertyInfo.PropertyType), FieldName(PropertyInfo.Name), FieldName(Layout.Order) },
@@ -53,7 +53,7 @@ namespace RT_MediaOps.Plan.Properties.Definitions
 		{
 			CollectionAssert.AreEqual(
 				new[] { FieldName(PropertyInfo.PropertyType) },
-				PropertyPartialFieldMapper.CreateSelectedFields(new[] { PropertyExposers.Id }).Fields.Select(x => x.FieldName).ToList());
+				PropertyPartialFieldMapper.Instance.CreateSelectedFields(new[] { PropertyExposers.Id }).Fields.Select(x => x.FieldName).ToList());
 		}
 
 		[TestMethod]
@@ -61,8 +61,8 @@ namespace RT_MediaOps.Plan.Properties.Definitions
 		{
 			var unknownField = new Exposer<Property, string>(x => x.Name, "Unknown");
 
-			Assert.ThrowsException<NotSupportedException>(() => PropertyPartialFieldMapper.CreateSelectedFields(new[] { unknownField }));
-			Assert.ThrowsException<NotSupportedException>(() => PropertyPartialFieldMapper.CreateSelectedFields(new[] { ResourceExposers.Name }));
+			Assert.ThrowsException<NotSupportedException>(() => PropertyPartialFieldMapper.Instance.CreateSelectedFields(new[] { unknownField }));
+			Assert.ThrowsException<NotSupportedException>(() => PropertyPartialFieldMapper.Instance.CreateSelectedFields(new[] { ResourceExposers.Name }));
 		}
 
 		[TestMethod]
@@ -70,7 +70,7 @@ namespace RT_MediaOps.Plan.Properties.Definitions
 		{
 			var nameWithWrongType = new Exposer<Property, int>(x => x.Name.Length, PropertyExposers.Name.fieldName);
 
-			Assert.ThrowsException<NotSupportedException>(() => PropertyPartialFieldMapper.CreateSelectedFields(new[] { nameWithWrongType }));
+			Assert.ThrowsException<NotSupportedException>(() => PropertyPartialFieldMapper.Instance.CreateSelectedFields(new[] { nameWithWrongType }));
 		}
 
 		[TestMethod]
@@ -154,7 +154,7 @@ namespace RT_MediaOps.Plan.Properties.Definitions
 
 		private static IReadOnlyList<Skyline.DataMiner.SDM.PartialObject<Property>> CreatePartialProperties(IEnumerable<PartialObject<DomInstance, DomInstanceId>> domPartialObjects, params FieldExposer[] fields)
 		{
-			return PropertyPartialFieldMapper.CreatePartialProperties(domPartialObjects, fields);
+			return PropertyPartialFieldMapper.Instance.CreatePartialObjects(null, domPartialObjects, fields);
 		}
 
 		private static string FieldName(FieldDescriptorID descriptor)
