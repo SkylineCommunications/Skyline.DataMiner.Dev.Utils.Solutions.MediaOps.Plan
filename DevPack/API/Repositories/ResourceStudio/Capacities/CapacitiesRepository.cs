@@ -6,6 +6,7 @@
 
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.SDM;
+	using Skyline.DataMiner.Solutions.MediaOps.Plan.API.Querying;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.ActivityHelper;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
 
@@ -16,7 +17,28 @@
 	/// </summary>
 	internal class CapacitiesRepository : Repository, ICapacitiesRepository
 	{
+		/// <summary>
+		/// The fields that can be selected in a partial read.
+		/// </summary>
+		internal static readonly ProjectionPartialReader<Capacity>.ProjectedField[] PartialFields =
+		{
+			ProjectionPartialReader<Capacity>.ProjectedField.Scalar(CapacityExposers.Id, x => x.Id),
+			ProjectionPartialReader<Capacity>.ProjectedField.Scalar(CapacityExposers.IsMandatory, x => x.IsMandatory),
+			ProjectionPartialReader<Capacity>.ProjectedField.Scalar(CapacityExposers.Name, x => x.Name),
+			ProjectionPartialReader<Capacity>.ProjectedField.Scalar(CapacityExposers.Units, x => x.Units),
+			ProjectionPartialReader<Capacity>.ProjectedField.Scalar(CapacityExposers.HasUnits, x => !String.IsNullOrEmpty(x.Units)),
+			ProjectionPartialReader<Capacity>.ProjectedField.Scalar(CapacityExposers.RangeMin, x => x.RangeMin.GetValueOrDefault()),
+			ProjectionPartialReader<Capacity>.ProjectedField.Scalar(CapacityExposers.HasRangeMin, x => x.RangeMin.HasValue),
+			ProjectionPartialReader<Capacity>.ProjectedField.Scalar(CapacityExposers.RangeMax, x => x.RangeMax.GetValueOrDefault()),
+			ProjectionPartialReader<Capacity>.ProjectedField.Scalar(CapacityExposers.HasRangeMax, x => x.RangeMax.HasValue),
+			ProjectionPartialReader<Capacity>.ProjectedField.Scalar(CapacityExposers.StepSize, x => x.StepSize.GetValueOrDefault()),
+			ProjectionPartialReader<Capacity>.ProjectedField.Scalar(CapacityExposers.HasStepSize, x => x.StepSize.HasValue),
+			ProjectionPartialReader<Capacity>.ProjectedField.Scalar(CapacityExposers.Decimals, x => x.Decimals.GetValueOrDefault()),
+			ProjectionPartialReader<Capacity>.ProjectedField.Scalar(CapacityExposers.HasDecimals, x => x.Decimals.HasValue),
+		};
+
 		private readonly CapacityFilterTranslator filterTranslator = new CapacityFilterTranslator();
+		private readonly ProjectionPartialReader<Capacity> partialReader;
 
 		/// <summary>
 		/// Initializes a new instance of the <see cref="CapacitiesRepository"/> class.
@@ -24,6 +46,7 @@
 		/// <param name="planApi">The MediaOps Plan API instance.</param>
 		public CapacitiesRepository(MediaOpsPlanApi planApi) : base(planApi)
 		{
+			partialReader = new ProjectionPartialReader<Capacity>(Read, ReadPaged, PartialFields);
 		}
 
 		/// <summary>
@@ -353,6 +376,24 @@
 
 			var coreCapacities = PlanApi.CoreHelpers.ProfileProvider.GetCapacities(TranslateToParameterQuery(query));
 			return Capacity.InstantiateCapacities(coreCapacities);
+		}
+
+		/// <inheritdoc/>
+		public IEnumerable<PartialObject<Capacity>> ReadPartial(IPartialQuery<Capacity> partialQuery)
+		{
+			return partialReader.ReadPartial(partialQuery);
+		}
+
+		/// <inheritdoc/>
+		public IEnumerable<IPagedResult<PartialObject<Capacity>>> ReadPartialPaged(IPartialQuery<Capacity> partialQuery)
+		{
+			return partialReader.ReadPartialPaged(partialQuery, MediaOpsPlanApi.DefaultPageSize);
+		}
+
+		/// <inheritdoc/>
+		public IEnumerable<IPagedResult<PartialObject<Capacity>>> ReadPartialPaged(IPartialQuery<Capacity> partialQuery, int pageSize)
+		{
+			return partialReader.ReadPartialPaged(partialQuery, pageSize);
 		}
 
 		/// <summary>
