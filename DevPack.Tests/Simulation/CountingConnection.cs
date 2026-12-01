@@ -1,6 +1,8 @@
-namespace RT_MediaOps.Plan.Simulation
+﻿namespace RT_MediaOps.Plan.Simulation
 {
 	using System;
+	using System.Collections.Concurrent;
+	using System.Collections.Generic;
 	using System.Linq;
 	using System.Threading;
 
@@ -11,6 +13,8 @@ namespace RT_MediaOps.Plan.Simulation
 	using Skyline.DataMiner.Net.Messages;
 	using Skyline.DataMiner.Net.SubscriptionFilters;
 
+	using SLDataGateway.API.Types.Querying;
+
 	using Parameter = Skyline.DataMiner.Net.Profiles.Parameter;
 	using WorkflowDefinitions = Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcWorkflow.SlcWorkflowIds.Definitions;
 	using PropertiesDefinitions = Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcProperties.SlcPropertiesIds.Definitions;
@@ -18,7 +22,7 @@ namespace RT_MediaOps.Plan.Simulation
 
 	/// <summary>
 	/// Wraps a connection and counts the reads of orchestration settings (configuration DOM instances), profile
-	/// parameters, jobs and properties that pass through it, so tests can verify when these are read.
+	/// parameters, jobs, recurring jobs and properties that pass through it, so tests can verify when these are read.
 	/// </summary>
 	internal sealed class CountingConnection : IConnection
 	{
@@ -26,10 +30,12 @@ namespace RT_MediaOps.Plan.Simulation
 		private static readonly string ResourceStudioConfigurationDefinitionId = ResourceStudioDefinitions.Configuration.Id.ToString();
 
 		private static readonly string JobDefinitionId = WorkflowDefinitions.Jobs.Id.ToString();
+		private static readonly string RecurringJobDefinitionId = WorkflowDefinitions.RecurringJobs.Id.ToString();
 		private static readonly string PropertyDefinitionId = PropertiesDefinitions.Property.Id.ToString();
 		private static readonly string PropertyValuesDefinitionId = PropertiesDefinitions.PropertyValues.Id.ToString();
 
 		private readonly IConnection inner;
+		private readonly ConcurrentQueue<string> recurringJobReadFilters = new ConcurrentQueue<string>();
 		private int configurationReads;
 		private int profileParameterReads;
 		private int jobReads;
@@ -57,6 +63,11 @@ namespace RT_MediaOps.Plan.Simulation
 		internal int JobReads => Volatile.Read(ref jobReads);
 
 		/// <summary>
+		/// Gets the filters of the reads of recurring job DOM instances.
+		/// </summary>
+		internal IReadOnlyList<string> RecurringJobReadFilters => recurringJobReadFilters.ToList();
+
+		/// <summary>
 		/// Gets the number of reads of property definition DOM instances.
 		/// </summary>
 		internal int PropertyReads => Volatile.Read(ref propertyReads);
@@ -78,6 +89,10 @@ namespace RT_MediaOps.Plan.Simulation
 			Interlocked.Exchange(ref jobReads, 0);
 			Interlocked.Exchange(ref propertyReads, 0);
 			Interlocked.Exchange(ref propertyValuesReads, 0);
+
+			while (recurringJobReadFilters.TryDequeue(out _))
+			{
+			}
 		}
 
 		private void Count(DMSMessage message)
@@ -113,7 +128,8 @@ namespace RT_MediaOps.Plan.Simulation
 					break;
 
 				case ManagerStoreStartPagingRequest<DomInstance> paging:
-					filter = paging.Filter?.ToString();
+					// The text of a query is truncated, so the text of its filter is used.
+					filter = paging.Filter is IQuery<DomInstance> query ? query.Filter?.ToString() : paging.Filter?.ToString();
 					break;
 
 				default:
@@ -123,6 +139,11 @@ namespace RT_MediaOps.Plan.Simulation
 			if (Contains(filter, JobDefinitionId))
 			{
 				Interlocked.Increment(ref jobReads);
+			}
+
+			if (Contains(filter, RecurringJobDefinitionId))
+			{
+				recurringJobReadFilters.Enqueue(filter!);
 			}
 
 			if (Contains(filter, PropertyDefinitionId))
