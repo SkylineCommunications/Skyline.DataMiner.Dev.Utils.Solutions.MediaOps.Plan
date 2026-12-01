@@ -73,6 +73,7 @@ class RegressionResultTests(unittest.TestCase):
 
     def test_pinned_qaops_cli_distinguishes_test_execution_from_setup_and_timeouts(self):
         execution = 'pipeline_ExecuteMediaOpsPlanIntegrationTests - Ok [QAOPS_RESULT_ID=123]'
+        runner_error = 'pipeline_ExecuteMediaOpsPlanIntegrationTests - Fail: Exception during MediaOps Plan integration test execution.'
         passing = 'HappyPathCrud_ElementLink - Ok [QAOPS_RESULT_ID=456]'
         failing = 'HappyPathCrud_ElementLink - Fail: Assert.IsTrue failed.'
         pipeline_error = 'PowerShell Failure - Fail: error in the package pipeline'
@@ -81,6 +82,8 @@ class RegressionResultTests(unittest.TestCase):
             ('OK', [passing, execution], 'passed'), ('TESTSFAILED', [failing, execution], 'failed'),
             ('TESTSFAILED', [pipeline_error], 'incomplete'), ('TESTSFAILED', [passing, execution, pipeline_error], 'incomplete'),
             ('TESTSFAILED', [phase_error], 'incomplete'), ('TESTSFAILED', [passing, execution, phase_error], 'incomplete'),
+            ('TESTSFAILED', [failing], 'incomplete'), ('TESTSFAILED', [failing, runner_error], 'incomplete'),
+            ('TESTSFAILED', [failing, execution, runner_error], 'incomplete'),
             ('OK', [execution], 'incomplete'), ('OK', [failing, execution], 'incomplete'),
             ('FAIL', [failing, execution], 'incomplete'), ('TIMEOUT', [failing, execution], 'incomplete'),
             ('CANCELLED', [failing, execution], 'incomplete'),

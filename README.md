@@ -121,6 +121,8 @@ The **Integration Tests** job summary identifies the backend, target environment
 
 Each attempt retains its results for 14 days when available. On pinned dispatches, **Integration Tests** also publishes `weekly-result-<attempt>`. Plan Weekly uses it to verify the target, backend, tested SHA, and outcome.
 
+Plan Weekly retries a QAOps run with `TESTSFAILED` only if an MSTest case failed and the runner [reported successful completion](QAOpsPackage/README.md#ci-execution). A missing, failed, or conflicting runner result leaves the attempt **incomplete**. For legacy, a retry requires a successful deployment on that attempt and a failed test recorded in the TRX.
+
 `ElementResourceImport`, `FunctionResourceWithElementLinkImport`, and `HappyPathCrud_ElementLink` report **Inconclusive** when the `Generic Camera` connector is absent on QAOps or in a legacy `MediaOps RC` run. A missing connector fails these tests on legacy `MediaOps RT` and other legacy targets. If the connector is present, the tests run normally.
 
 Local results are stored at the repository root unless `-ResultsRoot` overrides it:
