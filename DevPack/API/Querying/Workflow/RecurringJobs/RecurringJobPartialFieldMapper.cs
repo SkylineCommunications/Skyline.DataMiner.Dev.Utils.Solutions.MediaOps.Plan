@@ -60,18 +60,22 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			return new RecurringJobPartialReadContext(domPartialObject);
 		}
 
-		protected override void LoadFullInstances(MediaOpsPlanApi planApi, IReadOnlyList<RecurringJobPartialReadContext> contexts)
+		protected override IReadOnlyCollection<RecurringJobPartialReadContext> LoadFullInstances(MediaOpsPlanApi planApi, IReadOnlyList<RecurringJobPartialReadContext> contexts)
 		{
 			var instancesById = planApi.DomHelpers.SlcWorkflowHelper.GetRecurringJobs(contexts.Select(x => x.Id).ToList())
 				.ToDictionary(x => x.ID.Id);
 
+			var loaded = new List<RecurringJobPartialReadContext>(contexts.Count);
 			foreach (var context in contexts)
 			{
 				if (instancesById.TryGetValue(context.Id, out var instance))
 				{
 					context.FullInstance = instance;
+					loaded.Add(context);
 				}
 			}
+
+			return loaded;
 		}
 
 		private static DateTimeOffset? ReadDate(DomPartialObject partialObject, FieldDescriptorID descriptor)

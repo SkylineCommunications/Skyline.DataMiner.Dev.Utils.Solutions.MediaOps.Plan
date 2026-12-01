@@ -117,6 +117,10 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API.Querying
 			}
 
 			LoadFullInstancesWhereNeeded(planApi, contexts, selected.Select(x => x.Field).ToList());
+			if (contexts.Count == 0)
+			{
+				return Array.Empty<PartialObject<T>>();
+			}
 
 			foreach (var load in selected.Select(x => x.Field.Load).Where(x => x != null).Distinct())
 			{
@@ -154,7 +158,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API.Querying
 		/// Reads the full DOM instances of the specified contexts, for the fields whose sections can't be combined.
 		/// Must be overridden when a field uses <see cref="PartialField.WithCanCombineSections"/>.
 		/// </summary>
-		protected virtual void LoadFullInstances(MediaOpsPlanApi planApi, IReadOnlyList<TContext> contexts)
+		/// <returns>The contexts whose full DOM instance was read. The others were deleted after the partial read and are omitted.</returns>
+		protected virtual IReadOnlyCollection<TContext> LoadFullInstances(MediaOpsPlanApi planApi, IReadOnlyList<TContext> contexts)
 		{
 			throw new NotSupportedException($"Reading the full {domInstanceName} DOM instances isn't supported.");
 		}
@@ -169,7 +174,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API.Querying
 			return partialObject.TryGetValue<Guid>(descriptor, out var value) ? value : Guid.Empty;
 		}
 
-		private void LoadFullInstancesWhereNeeded(MediaOpsPlanApi planApi, IReadOnlyCollection<TContext> contexts, IReadOnlyCollection<PartialField> fields)
+		private void LoadFullInstancesWhereNeeded(MediaOpsPlanApi planApi, List<TContext> contexts, IReadOnlyCollection<PartialField> fields)
 		{
 			var checks = fields.Where(x => x.CanCombineSections != null).Select(x => x.CanCombineSections).ToList();
 			if (checks.Count == 0)
@@ -188,7 +193,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API.Querying
 				throw new InvalidOperationException($"The selected fields require reading the full {domInstanceName} DOM instance.");
 			}
 
-			LoadFullInstances(planApi, toRead);
+			var loaded = new HashSet<TContext>(LoadFullInstances(planApi, toRead));
+			var deleted = new HashSet<TContext>(toRead.Where(x => !loaded.Contains(x)));
+			if (deleted.Count > 0)
+			{
+				// Their selected values can't be combined, so they are skipped like a full read would.
+				contexts.RemoveAll(deleted.Contains);
+			}
 		}
 
 		private MediaOpsPlanApi RequireApi(MediaOpsPlanApi planApi)

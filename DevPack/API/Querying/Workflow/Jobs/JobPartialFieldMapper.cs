@@ -76,18 +76,22 @@
 			return new JobPartialReadContext(domPartialObject);
 		}
 
-		protected override void LoadFullInstances(MediaOpsPlanApi planApi, IReadOnlyList<JobPartialReadContext> contexts)
+		protected override IReadOnlyCollection<JobPartialReadContext> LoadFullInstances(MediaOpsPlanApi planApi, IReadOnlyList<JobPartialReadContext> contexts)
 		{
 			var instancesById = planApi.DomHelpers.SlcWorkflowHelper.GetJobs(contexts.Select(x => x.Id).ToList())
 				.ToDictionary(x => x.ID.Id);
 
+			var loaded = new List<JobPartialReadContext>(contexts.Count);
 			foreach (var context in contexts)
 			{
 				if (instancesById.TryGetValue(context.Id, out var instance))
 				{
 					context.FullInstance = instance;
+					loaded.Add(context);
 				}
 			}
+
+			return loaded;
 		}
 
 		private static PartialField Orchestration<TField>(Func<JobPartialReadContext.OrchestrationValues, IEnumerable<TField>> read)
