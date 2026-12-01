@@ -268,8 +268,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				.ToList();
 		}
 
-		// When the updated reservation itself loses the resource, the bookings it conflicts with are not part of the error,
-		// so they are looked up in a batched query on the resource and the requested time range.
+		// The payload may report only some conflicting bookings, so supplement it with overlapping bookings from storage.
 		private void AddConflictingReservationsFromStorage(ICollection<UnavailableResource> unavailableResources)
 		{
 			if (unavailableResources.Count == 0)
@@ -559,7 +558,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		{
 			private readonly Dictionary<Guid, CoreReservation> conflictingReservationsById = new Dictionary<Guid, CoreReservation>();
 
-			private bool reportedOnUpdatedReservation;
+			private TimeRangeUtc triggeredTimeRange;
+
+			private TimeRangeUtc reportedTimeRange;
 
 			public UnavailableResource(Guid reservationId, Guid domResourceId, Guid coreResourceId)
 			{
@@ -574,15 +575,17 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 			public Guid CoreResourceId { get; }
 
-			public TimeRangeUtc RequestedTimeRange { get; private set; }
+			public TimeRangeUtc RequestedTimeRange => triggeredTimeRange ?? reportedTimeRange;
 
 			public IEnumerable<CoreReservation> ConflictingReservations => conflictingReservationsById.Values;
 
-			// The conflicting bookings are only unknown when the updated reservation itself was reported as losing the resource.
-			public bool RequiresLookup => reportedOnUpdatedReservation && conflictingReservationsById.Count == 0 && RequestedTimeRange != null;
+			public bool RequiresLookup => RequestedTimeRange != null;
 
 			public void Add(ReportedUsage usage)
 			{
+				triggeredTimeRange = triggeredTimeRange
+					?? usage.Triggers.Select(x => x?.ReservationUpdateTrigger).FirstOrDefault(x => x != null && x.ReservationId == ReservationId && x.NewTimeRange != null)?.NewTimeRange;
+
 				var reservation = usage.Reservation;
 				if (reservation == null || reservation.ID == Guid.Empty)
 				{
@@ -595,12 +598,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 					return;
 				}
 
-				reportedOnUpdatedReservation = true;
-
-				// The trigger holds the time range of the update, which is preferred over the time range of the reported reservation.
-				RequestedTimeRange = RequestedTimeRange
-					?? usage.Triggers.Select(x => x?.ReservationUpdateTrigger).FirstOrDefault(x => x != null && x.ReservationId == ReservationId && x.NewTimeRange != null)?.NewTimeRange
-					?? reservation.TimeRange;
+				reportedTimeRange = reportedTimeRange ?? reservation.TimeRange;
 			}
 
 			public void AddConflictingReservation(CoreReservation reservation)
