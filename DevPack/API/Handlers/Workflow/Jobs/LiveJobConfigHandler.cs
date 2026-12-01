@@ -27,6 +27,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		private readonly JobReferenceResolver _referenceResolver;
 		private readonly ReferenceDefinitionCache _referenceDefinitions;
 		private readonly Live.OrchestrationJobConfiguration _liveConfiguration;
+		private readonly HashSet<Guid> _preservedEventIds = new HashSet<Guid>();
 		private readonly Lazy<Dictionary<long, ConnectivityLevel>> _lazyLevelsByNumber;
 		private readonly Lazy<Dictionary<Guid, Resource>> _lazyResourcesById;
 		private readonly Lazy<Dictionary<Guid, ResourcePool>> _lazyResourcePoolsById;
@@ -182,7 +183,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				throw new NotSupportedException("Unexpected job state: " + _targetState);
 			}
 
-			_planApi.LiveApi.Orchestration.SaveOrchestrationJobConfiguration(_liveConfiguration);
+			if (_preservedEventIds.Count == 0)
+			{
+				_planApi.LiveApi.Orchestration.SaveOrchestrationJobConfiguration(_liveConfiguration);
+			}
+			else
+			{
+				_planApi.LiveApi.Orchestration.SaveOrchestrationJobConfigurationPreservingEvents(_liveConfiguration, _preservedEventIds);
+			}
 
 			if (eventsToTrigger.Any())
 			{
@@ -193,6 +201,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		private List<Live.OrchestrationEvent> GetEventsToTriggerAndScheduleEvents()
 		{
 			var eventsToTrigger = new List<Live.OrchestrationEvent>();
+
+			PreserveExistingOccurrenceIfNeeded(LiveEnums.EventType.PrerollStart);
+			PreserveExistingOccurrenceIfNeeded(LiveEnums.EventType.PrerollStop);
+			PreserveExistingOccurrenceIfNeeded(LiveEnums.EventType.PostrollStart);
+			PreserveExistingOccurrenceIfNeeded(LiveEnums.EventType.PostrollStop);
 
 			// When the job is not already stopping, keep the start events up to date.
 			if (!IsEventInThePast(LiveEnums.EventType.PostrollStart))
@@ -221,6 +234,28 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			return eventsToTrigger;
 		}
 
+		private void PreserveExistingOccurrenceIfNeeded(LiveEnums.EventType eventType)
+		{
+			if (!IsEventInThePast(eventType))
+			{
+				return;
+			}
+
+			var existingEvent = _liveConfiguration.OrchestrationEvents.SingleOrDefault(e => e.EventType == eventType);
+			if (existingEvent == null)
+			{
+				return;
+			}
+
+			if (DidEventAlreadyTrigger(eventType)
+				|| (existingEvent.EventState == LiveEnums.EventState.Confirmed
+					&& existingEvent.EventTime.HasValue
+					&& (existingEvent.EventTime.Value <= _currentTime || existingEvent.EventTime.Value == GetEventTimeForEventType(eventType))))
+			{
+				_preservedEventIds.Add(existingEvent.ID);
+			}
+		}
+
 		private void CancelEventsIfNotAlreadyTriggered()
 		{
 			CancelEventIfNotAlreadyTriggered(LiveEnums.EventType.PrerollStart);
@@ -240,6 +275,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		private bool NeedsImmediateTriggeringAndSetEvent(LiveEnums.EventType eventType, out Live.OrchestrationEvent liveEvent)
 		{
 			liveEvent = null;
+
+			var existingEvent = _liveConfiguration.OrchestrationEvents.SingleOrDefault(e => e.EventType == eventType);
+			if (existingEvent != null && _preservedEventIds.Contains(existingEvent.ID))
+			{
+				return false;
+			}
 
 			if (IsEventInThePast(eventType))
 			{

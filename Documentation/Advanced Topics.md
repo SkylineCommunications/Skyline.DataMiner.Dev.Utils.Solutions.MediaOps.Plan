@@ -125,6 +125,8 @@ The job state follows the state of its core reservation (Pending ↔ Tentative, 
 
 Every transition method has a single-job overload (`Job` or `Guid`) and a batch overload (`IEnumerable<Job>` or `IEnumerable<Guid>`) that returns the updated jobs. `RecurringJob` follows a simpler, independent lifecycle: **Active → Completed** (`RecurringJobs.Complete`) and **Active → Cancelled** (`RecurringJobs.Cancel`).
 
+For recovery after a missed reservation event, `Jobs.SynchronizeStateWithResult(jobId)` reports the state observed under the job lock and the reconciled job. `Changed` compares those states for successful calls; it does not prove which actor performed a concurrent transition. A failed call can have partially transitioned the job, so re-read it to inspect its current state. Reconciliation does not execute orchestration or modify the reservation.
+
 ## Timing Constraints
 
 A job's timing window (`PreRollStart <= Start <= End <= PostRollEnd`) is validated as a whole, and further constrained depending on the job's current state:
@@ -349,6 +351,10 @@ OrchestrationInputValues values = details.GetDynamicInputValues();
   A link to a field the script no longer has is kept, and is only checked for a value.
 
 ## Orchestration State
+
+During Plan synchronization, an existing Confirmed scheduled event that is already due is preserved instead of being
+triggered immediately by Plan. An event deliberately rescheduled into the future can still be updated. Preserving an event
+does not itself detect or fail a missed orchestration.
 
 Orchestration events (`OrchestrationEventType.PrerollStart` / `PrerollStop` / `PostrollStart` / `PostrollStop`) are reported back onto the job as they execute, independently of the job's own lifecycle state (`JobState`). This lets custom automation confirm that a specific automation step actually ran, without having to infer it from timing alone:
 
