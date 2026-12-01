@@ -53,6 +53,8 @@ When [integration is required](../README.md#triggers-and-job-order), `USE_QAOPS`
 
 Both paths hold the target's queue until the tests finish. [Plan Weekly](../.github/workflows/Plan-Weekly.yml) runs on Sunday at 01:00 UTC or on manual dispatch. It tests both backends at the same commit per target: `main` on `MediaOps RT` and the highest numeric release branch on `MediaOps RC`. The weekly summary links each **Plan CICD** attempt. A retry of a confirmed legacy test failure includes a fresh deployment. See [Test results](../README.md#test-results) for the artifacts from each attempt.
 
+The [execution script](TestPackageContent/TestPackagePipeline/2.TestPackageExecution.ps1) reports `pipeline_ExecuteMediaOpsPlanIntegrationTests` separately from individual MSTest cases. For a weekly QAOps retry, `TESTSFAILED` must include a failed MSTest case and an `Ok` for that marker, with no `Fail` for the same marker. `PowerShell Failure` and `General Phase Failure` are system messages and do not count as failed tests.
+
 ## What gets cleaned up after the run
 
 The integration tests create and track test data, and the test cleanup code attempts to remove the objects it created, including:

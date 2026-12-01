@@ -118,9 +118,11 @@ def qaops_outcome(result):
             execution.add(outcome)
         elif not name.startswith('pipeline_') and name not in ('PowerShell Failure', 'General Phase Failure'):
             tests.add(outcome)
-    if result.get('STATUS') == 'OK' and execution == {'Ok'} and tests == {'Ok'}:
+    if execution != {'Ok'}:  # Individual test results can be published before the runner fails.
+        return 'incomplete'
+    if result.get('STATUS') == 'OK' and tests == {'Ok'}:
         return 'passed'
-    if result.get('STATUS') == 'TESTSFAILED' and execution and 'Fail' in tests:
+    if result.get('STATUS') == 'TESTSFAILED' and 'Fail' in tests:
         return 'failed'
     return 'incomplete'
 
