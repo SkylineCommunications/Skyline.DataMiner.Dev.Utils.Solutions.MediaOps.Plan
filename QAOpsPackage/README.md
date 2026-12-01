@@ -44,12 +44,12 @@ Visual Studio references the Plan DevPack project directly, and the solution bui
 
 [`Plan-CICD.yml`](../.github/workflows/Plan-CICD.yml) runs validation, builds `MediaOps Plan.UnitTests.slnf` with MSBuild, and runs the complete simulated suite with VSTest. This unit build harvests test output into the runner's temporary directory to avoid Windows path-length limits.
 
-When [integration is required](../README.md#triggers-and-job-order), `USE_QAOPS` selects one backend:
+When [integration is required](../README.md#triggers-and-job-order), `USE_QAOPS` selects one backend. A **Plan CICD** dispatch can override the repository setting for that run with `use_qaops`:
 
 - `true`: build the `.dmtest` and submit it with `dataminer-qaops test-run-and-wait`. The QAOps Bridge runs the harvested suite. See [QAOps configuration](../README.md#qaops-configuration).
 - `false`: [Plan Regression](../.github/workflows/Plan-Regression.yml) builds the `.dmapp`, uploads it to the volatile Catalog, deploys it, and runs the same test DLL from Windows via SLNet. The QAOps PowerShell pipeline is not used. See [Legacy configuration](../README.md#legacy-configuration).
 
-Both paths hold the target's queue until the tests finish. The Sunday 01:00 UTC runs use `main` on `MediaOps RT` and the latest numeric RC branch on `MediaOps RC`. Open the **Plan CICD** run for the branch and use its [test results](../README.md#test-results) to identify the tested SHA and backend.
+Both paths hold the target's queue until the tests finish. [Plan Weekly](../.github/workflows/Plan-Weekly.yml) runs on Sunday at 01:00 UTC or on manual dispatch. It tests both backends at the same commit per target: `main` on `MediaOps RT` and the highest numeric release branch on `MediaOps RC`. The weekly summary links each **Plan CICD** attempt. A retry of a confirmed legacy test failure includes a fresh deployment. See [Test results](../README.md#test-results) for the artifacts from each attempt.
 
 ## What gets cleaned up after the run
 

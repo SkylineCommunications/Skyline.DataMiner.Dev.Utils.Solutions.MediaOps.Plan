@@ -9,6 +9,9 @@ on:
       target-environment:
         required: true
         type: string
+      source-sha:
+        description: Source commit validated by Plan CICD; defaults to the event revision
+        type: string
 
 permissions:
   contents: read
@@ -38,6 +41,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.source-sha }}
           persist-credentials: false
 
       - name: Validate legacy environment
@@ -159,6 +163,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.source-sha }}
           persist-credentials: false
 
       - name: Setup .NET
@@ -175,6 +180,7 @@ jobs:
         run: dotnet build "$env:TEST_PROJECT" -c Release -p:Version="$env:PACKAGE_VERSION" -p:DefineConstants=CI "-p:QAOpsHarvestingOutput=$env:RUNNER_TEMP/TestHarvesting/"
 
       - name: Run Integration Tests
+        id: tests
         env:
           CRED_PREFIX: DATAMINER
           MEDIAOPS_PLAN_USE_REAL_DMA: 'true'
@@ -196,12 +202,19 @@ jobs:
             "/ResultsDirectory:$env:RUNNER_TEMP/plan-integration-results" -- MSTest.Parallelize.Workers=2 MSTest.Parallelize.Scope=MethodLevel RunConfiguration.TreatNoTestsAsError=true
           if ($LASTEXITCODE -ne 0) { throw "Integration tests failed with exit code $LASTEXITCODE" }
 
+      - name: Confirm failed regression tests in TRX
+        if: ${{ !cancelled() && inputs.source-sha != '' && steps.tests.outcome == 'failure' }}
+        run: |
+          [xml]$trx = Get-Content "$env:RUNNER_TEMP/plan-integration-results/results.trx" -Raw -ErrorAction Stop
+          $failed = [int]$trx.TestRun.ResultSummary.Counters.failed
+          if ($failed -lt 1) { throw 'VSTest did not record a failed test; automatic regression retry is disabled.' }
+          Write-Host "VSTest recorded $failed failed tests."
+
       - name: Upload legacy test results
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: legacy-results
+          name: legacy-results-${{ github.run_attempt }}
           path: ${{ runner.temp }}/plan-integration-results/*.trx
           if-no-files-found: ignore
           retention-days: 14
-          overwrite: true
