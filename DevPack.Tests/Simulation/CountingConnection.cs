@@ -11,9 +11,8 @@
 	using Skyline.DataMiner.Net.Async;
 	using Skyline.DataMiner.Net.ManagerStore;
 	using Skyline.DataMiner.Net.Messages;
+	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Net.SubscriptionFilters;
-
-	using SLDataGateway.API.Types.Querying;
 
 	using Parameter = Skyline.DataMiner.Net.Profiles.Parameter;
 	using WorkflowDefinitions = Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcWorkflow.SlcWorkflowIds.Definitions;
@@ -47,6 +46,7 @@
 		private int resourceReads;
 		private int propertyReads;
 		private int propertyValuesReads;
+		private int maxPropertyReadClauses;
 
 		internal CountingConnection(IConnection inner)
 		{
@@ -94,6 +94,11 @@
 		internal int PropertyReads => Volatile.Read(ref propertyReads);
 
 		/// <summary>
+		/// Gets the largest number of clauses in the filter of a read of property definition DOM instances.
+		/// </summary>
+		internal int MaxPropertyReadClauses => Volatile.Read(ref maxPropertyReadClauses);
+
+		/// <summary>
 		/// Gets the number of reads of property value DOM instances.
 		/// </summary>
 		internal int PropertyValuesReads => Volatile.Read(ref propertyValuesReads);
@@ -113,6 +118,7 @@
 			Interlocked.Exchange(ref resourceReads, 0);
 			Interlocked.Exchange(ref propertyReads, 0);
 			Interlocked.Exchange(ref propertyValuesReads, 0);
+			Interlocked.Exchange(ref maxPropertyReadClauses, 0);
 
 			while (recurringJobReadFilters.TryDequeue(out _))
 			{
@@ -144,21 +150,22 @@
 
 		private void CountDomRead(DMSMessage message)
 		{
-			string? filter;
+			FilterElement<DomInstance>? filterElement;
 			switch (message)
 			{
 				case ManagerStoreReadRequest<DomInstance> read:
-					filter = read.Query?.Filter?.ToString();
+					filterElement = read.Query?.Filter;
 					break;
 
 				case ManagerStoreStartPagingRequest<DomInstance> paging:
-					// The text of a query is truncated, so the text of its filter is used.
-					filter = paging.Filter is IQuery<DomInstance> query ? query.Filter?.ToString() : paging.Filter?.ToString();
+					filterElement = paging.Filter?.Filter;
 					break;
 
 				default:
 					return;
 			}
+
+			var filter = filterElement?.ToString();
 
 			if (Contains(filter, JobDefinitionId))
 			{
@@ -188,11 +195,31 @@
 			if (Contains(filter, PropertyDefinitionId))
 			{
 				Interlocked.Increment(ref propertyReads);
+				UpdateMax(ref maxPropertyReadClauses, CountClauses(filterElement));
 			}
 
 			if (Contains(filter, PropertyValuesDefinitionId))
 			{
 				Interlocked.Increment(ref propertyValuesReads);
+			}
+		}
+
+		private static int CountClauses(FilterElement<DomInstance>? filter)
+		{
+			switch (filter)
+			{
+				case ANDFilterElement<DomInstance> and: return and.subFilters.Sum(CountClauses);
+				case ORFilterElement<DomInstance> or: return or.subFilters.Sum(CountClauses);
+				case null: return 0;
+				default: return 1;
+			}
+		}
+
+		private static void UpdateMax(ref int location, int value)
+		{
+			int current;
+			while (value > (current = Volatile.Read(ref location)) && Interlocked.CompareExchange(ref location, value, current) != current)
+			{
 			}
 		}
 
