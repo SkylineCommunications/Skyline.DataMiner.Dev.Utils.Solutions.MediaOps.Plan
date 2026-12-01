@@ -3,12 +3,31 @@
 	using System;
 	using System.Collections.Generic;
 
+	using Skyline.DataMiner.SDM;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
 
 	/// <summary>
 	/// Defines methods for managing <see cref="ResourcePool"/> objects, including state transitions.
 	/// </summary>
-	public interface IResourcePoolsRepository : IRepository<ResourcePool>
+	/// <remarks>
+	/// Partial reads (<see cref="IPartialReadableRepository{T}.ReadPartial(IPartialQuery{T})"/>) support every
+	/// field of <see cref="ResourcePoolExposers"/> and return the same values as a full read. Fields that hold a value per
+	/// linked resource pool or capability (e.g. <see cref="ResourcePoolExposers.LinkedResourcePools.LinkedResourcePoolId"/> or
+	/// <see cref="ResourcePoolExposers.Capabilities.CapabilityId"/>) are read with
+	/// <see cref="PartialObject{T}.GetValues{TField}(Net.Messages.SLDataGateway.DynamicListExposer{T, TField})"/>;
+	/// <see cref="ResourcePoolExposers.Capabilities.Discretes"/> returns the discrete values of all capabilities.
+	/// The fields below can't always be matched to their section from the partial data. In the listed cases the full DOM
+	/// instance is read instead, so selecting them gains nothing over a full <see cref="IRepository{T}.Read()"/>:
+	/// <list type="bullet">
+	/// <item><description><see cref="ResourcePoolExposers.Capabilities.CapabilityId"/>: always.</description></item>
+	/// <item><description><see cref="ResourcePoolExposers.LinkedResourcePools.SelectionType"/>: whenever a link has a resource pool
+	/// and any link has a selection type.</description></item>
+	/// </list>
+	/// Values are looked up by exposer instance, so read them with the exposers that were included in the query.
+	/// The identifier is only returned when <see cref="ResourcePoolExposers.Id"/> is included.
+	/// <see cref="IPartialPageableRepository{T}.ReadPartialPaged(IPartialQuery{T})"/> returns the same objects in pages of 200.
+	/// </remarks>
+	public interface IResourcePoolsRepository : IRepository<ResourcePool>, IPartialPageableRepository<ResourcePool>
 	{
 		/// <summary>
 		/// Moves the specified <see cref="ResourcePool"/> from draft to complete state.
