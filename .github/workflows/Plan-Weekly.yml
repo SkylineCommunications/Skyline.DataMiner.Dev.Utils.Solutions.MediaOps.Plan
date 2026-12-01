@@ -3,36 +3,63 @@ name: Plan Weekly
 on:
   schedule:
     - cron: '0 1 * * 0'
+  workflow_dispatch:
 
 permissions:
   actions: write
   contents: read
 
 jobs:
-  dispatch:
-    name: Dispatch ${{ matrix.target_env }}
+  rt_legacy:
+    name: RT / Legacy
+    uses: ./.github/workflows/Plan-Weekly-Case.yml
+    with:
+      target: MediaOps RT
+      backend: legacy
+
+  rc_legacy:
+    name: RC / Legacy
+    uses: ./.github/workflows/Plan-Weekly-Case.yml
+    with:
+      target: MediaOps RC
+      backend: legacy
+
+  rt_qaops:
+    name: RT / QAOps
+    needs: rt_legacy
+    if: ${{ !cancelled() && needs.rt_legacy.outputs.target_ready == 'true' }}
+    uses: ./.github/workflows/Plan-Weekly-Case.yml
+    with:
+      target: MediaOps RT
+      backend: qaops
+      branch: ${{ needs.rt_legacy.outputs.branch }}
+      sha: ${{ needs.rt_legacy.outputs.sha }}
+
+  rc_qaops:
+    name: RC / QAOps
+    needs: rc_legacy
+    if: ${{ !cancelled() && needs.rc_legacy.outputs.target_ready == 'true' }}
+    uses: ./.github/workflows/Plan-Weekly-Case.yml
+    with:
+      target: MediaOps RC
+      backend: qaops
+      branch: ${{ needs.rc_legacy.outputs.branch }}
+      sha: ${{ needs.rc_legacy.outputs.sha }}
+
+  results:
+    name: Weekly regression results
+    needs: [rt_legacy, rt_qaops, rc_legacy, rc_qaops]
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      matrix:
-        target_env: [MediaOps RT, MediaOps RC]
     steps:
-      - name: Dispatch Plan CICD on the target branch
-        shell: bash
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Require all four regression results
         env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_ENV: ${{ matrix.target_env }}
-        run: |
-          ref=main
-          if [[ "$TARGET_ENV" == 'MediaOps RC' ]]; then
-            ref=$(gh api --paginate "repos/$GITHUB_REPOSITORY/branches?per_page=100" --jq '.[].name' |
-              awk '/^[0-9]+\.[0-9]+\.X$/' | sort -V | tail -n 1)
-            if [[ -z "$ref" ]]; then
-              echo '::error::No <major>.<minor>.X release branch found for MediaOps RC.'
-              exit 1
-            fi
-          fi
-
-          echo "Dispatching Plan CICD on $ref for $TARGET_ENV"
-          gh workflow run Plan-CICD.yml --repo "$GITHUB_REPOSITORY" --ref "$ref" -f "target_env=$TARGET_ENV"
+          CASES: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/weekly_regression.py summary

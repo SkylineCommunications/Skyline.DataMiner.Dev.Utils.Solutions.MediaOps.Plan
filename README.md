@@ -39,7 +39,7 @@ External resources:
 
 ### Triggers and job order
 
-[Plan CICD](.github/workflows/Plan-CICD.yml) starts with **Validate NuGets** and **Validate Tag Matches Branch**. Afterwards, **Unit Tests** runs in simulation on Windows against `MediaOps Plan.UnitTests.slnf`.
+[Plan CICD](.github/workflows/Plan-CICD.yml) starts with **Validate NuGets** and **Validate Tag Matches Branch**. Afterwards, **Unit Tests** runs the weekly orchestration tests and the simulated MSTest suite in `MediaOps Plan.UnitTests.slnf` on Windows. You can run the orchestration tests locally with `python -m unittest discover -s .github/scripts`.
 
 | Trigger | Live regression | Skyline CICD and NuGet publishing |
 | --- | --- | --- |
@@ -47,9 +47,8 @@ External resources:
 | Current-head PR approval targeting `main`[^approval] | `MediaOps RT` | None |
 | Current-head PR approval targeting a `*.*.X` branch[^approval] | `MediaOps RC` | None |
 | Other current-head approvals | None | None |
-| Manual run | The `target_env` input | None |
-| Sunday at 01:00 UTC: latest `main` commit | `MediaOps RT` | None |
-| Sunday at 01:00 UTC: latest commit on the highest numeric `<major>.<minor>.X` branch (currently `2.0.X`) | `MediaOps RC` | None |
+| Manual **Plan CICD** run | The `target_env` input | None |
+| Sunday at 01:00 UTC or manual **Plan Weekly** run | Legacy and QAOps on each target: `main` on `MediaOps RT`; highest numeric `<major>.<minor>.X` branch on `MediaOps RC` | None |
 | Push to `main` or `*.*.X`, including a merge | None | Skyline CICD build only |
 | Push of a prerelease tag containing `-alpha` | None | Skyline CICD, followed by GitHub Packages publish |
 | Push of another prerelease tag | `MediaOps RC` | Skyline CICD builds and publishes to GitHub Packages after regression passes |
@@ -59,7 +58,9 @@ External resources:
 
 [^stable-tag]: The tagged commit must be contained in the matching `<major>.<minor>.X` branch. It can be the branch head or an earlier commit on that branch.
 
-[Plan Weekly](.github/workflows/Plan-Weekly.yml) runs on the default branch (`main`) and dispatches Plan CICD separately on each target branch. Each run builds and tests its own commit. Check the two **Plan CICD** runs for test results; the weekly workflow reports whether each dispatch succeeded.
+[Plan Weekly](.github/workflows/Plan-Weekly.yml) runs on Sunday from the default branch (`main`). Once the workflow is on `main`, you can also start it from **Actions > Plan Weekly > Run workflow**. RT and RC progress independently. Each target uses one source commit for both backends: legacy runs first, followed by QAOps once the target is ready, even if legacy tests failed. A missing RC branch affects RC only. Both target branches need the **Plan CICD** dispatch inputs `use_qaops` and `source_sha` and the corresponding regression workflow and scripts.
+
+Plan Weekly waits for the exact runs it dispatches. Its summary links each attempt and reports **passed**, **passed on retry**, **failed**, or **incomplete**. A confirmed test failure retries only that target and backend, once, at the same commit and package version. Legacy redeploys before retesting. Prerequisite failures, cancellations, and missing results do not trigger a retry. If a deployment or remote run is unconfirmed, check the target before submitting more work. The weekly workflow succeeds only when all four combinations pass.
 
 The [Internal DataMiner CICD NuGet Solution workflow](.github/workflows/private-dataminer-cicd-internalnugetsolution.yml) runs separately for branch pushes, PRs, and manual runs.
 
@@ -75,12 +76,14 @@ The repository has one runnable C# MSTest suite. CI runs it in simulation for un
 
 ### CI execution
 
-On runs that [require live regression](#triggers-and-job-order), the repository variable **`USE_QAOPS`** selects the integration backend once per run:
+On runs that [require live regression](#triggers-and-job-order), the repository variable **`USE_QAOPS`** selects the integration backend by default. A **Plan CICD** dispatch can override it for that run through `use_qaops`; the default, `repository`, uses the variable. Plan Weekly passes both values in separate dispatches:
 
 - `true`: **QAOps Integration Tests** (`qaops_integration_tests`).
 - `false`: **Legacy Integration Tests** (`legacy_integration_tests`), using [Plan Regression](./.github/workflows/Plan-Regression.yml).
 
-Only the exact values `true` and `false` are accepted. A missing or invalid value fails the integration gate without starting either backend. Unit/build-only runs are unaffected. There is no automatic fallback if the selected backend fails. Both backends use the automatic `GITHUB_TOKEN` to read GitHub Packages and recheck PR approval.
+The effective value must be exactly `true` or `false`. A missing or invalid value fails the integration gate without starting either backend. Unit/build-only runs are unaffected. There is no automatic fallback if the selected backend fails. Both backends use the automatic `GITHUB_TOKEN` to read GitHub Packages and recheck PR approval.
+
+By default, Plan CICD tests the event commit. For a pinned dispatch, `source_sha` must be a full commit SHA in the dispatched branch's history, with the same `Plan-CICD.yml` and `Plan-Regression.yml` contents as the dispatch commit.
 
 ### QAOps configuration
 
@@ -113,8 +116,10 @@ The test job sets `CRED_PREFIX=DATAMINER` and `MEDIAOPS_PLAN_USE_REAL_DMA=true`.
 
 The **Integration Tests** job summary identifies the backend, target environment, source SHA, package version, and both backend outcomes. The selected backend must succeed; the other is skipped.
 
-- **QAOps:** [View QAOps results](https://qaops-skyline.on.dataminer.services/app/8f36715b-d50d-4463-9d2d-c38170929ee4/Configurations) for `QAOPS_CONFIGURATION_ID`, or download the `qaops-results` JSON artifact.
-- **Legacy:** inspect the **Legacy Integration Tests** job logs or download the `legacy-results` TRX artifact. Both backends retain their artifact for 14 days when results are available.
+- **QAOps:** [View QAOps results](https://qaops-skyline.on.dataminer.services/app/8f36715b-d50d-4463-9d2d-c38170929ee4/Configurations) for `QAOPS_CONFIGURATION_ID`, or download the `qaops-results-<attempt>` JSON artifact.
+- **Legacy:** inspect the **Legacy Integration Tests** job logs or download the `legacy-results-<attempt>` TRX artifact.
+
+Each attempt retains its results for 14 days when available. On pinned dispatches, **Integration Tests** also publishes `weekly-result-<attempt>`. Plan Weekly uses it to verify the target, backend, tested SHA, and outcome.
 
 `ElementResourceImport`, `FunctionResourceWithElementLinkImport`, and `HappyPathCrud_ElementLink` report **Inconclusive** when the `Generic Camera` connector is absent on QAOps or in a legacy `MediaOps RC` run. A missing connector fails these tests on legacy `MediaOps RT` and other legacy targets. If the connector is present, the tests run normally.
 
