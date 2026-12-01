@@ -6,10 +6,12 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 
 	using Skyline.DataMiner.Net.Messages;
 	using Skyline.DataMiner.Net.ResourceManager.Helpers;
+	using Skyline.DataMiner.Net.ResourceManager.Objects;
 	using Skyline.DataMiner.Net.ResponseErrorData;
 	using Skyline.DataMiner.Net.SRM.Capabilities;
 	using Skyline.DataMiner.Net.SRM.Capacities;
 	using Skyline.DataMiner.Net.SRM.Quarantine;
+	using Skyline.DataMiner.Net.Time;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation;
@@ -32,7 +34,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			return (api, resources[0]);
 		}
 
-		private static (IMediaOpsPlanApi Api, IReadOnlyList<PlanResource> Resources) CreateContextWithResources(int count)
+		private static (IMediaOpsPlanApi Api, IReadOnlyList<PlanResource> Resources) CreateContextWithResources(int count, int concurrency = 1)
 		{
 			var dms = MediaOpsPlanSimulation.Create();
 			var connection = dms.CreateConnection();
@@ -46,7 +48,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			var resources = new List<PlanResource>();
 			for (var i = 0; i < count; i++)
 			{
-				var resource = new UnmanagedResource { Name = $"{prefix}_Resource{i}" }.AssignToPool(pool);
+				var resource = new UnmanagedResource { Name = $"{prefix}_Resource{i}", Concurrency = concurrency }.AssignToPool(pool);
 				resource = api.Resources.Create(resource);
 				resources.Add(api.Resources.Complete(resource));
 			}
@@ -232,6 +234,82 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 				$"Resource '{resource.Name}' is not available during the requested time range. It is already in use by 2 other booking(s).",
 				notAvailable.ErrorMessage,
 				"Expected the error message to count all conflicting bookings.");
+		}
+
+		[TestMethod]
+		public void Translate_Quarantine_AnotherReservationReported_MergesPayloadAndLookup()
+		{
+			var (api, resources) = CreateContextWithResources(1, concurrency: 2);
+			var planApi = (MediaOpsPlanApi)api;
+			var resource = resources[0];
+			var start = DateTime.UtcNow.AddHours(1);
+			var firstJobId = Guid.NewGuid();
+			var secondJobId = Guid.NewGuid();
+			CreateStoredReservation(planApi, resource.CoreResourceId, start, 0, 30, firstJobId);
+			var second = CreateStoredReservation(planApi, resource.CoreResourceId, start, 10, 20, secondJobId);
+			var updated = CreateStoredReservation(planApi, resource.CoreResourceId, start, 5, 8, Guid.NewGuid());
+
+			var usage = CreateQuarantinedUsage(resource.CoreResourceId, updated.ID);
+			usage.QuarantineTriggers.Single().ReservationUpdateTrigger.NewTimeRange = new TimeRangeUtc(start.AddMinutes(5), start.AddMinutes(15));
+			var error = CreateQuarantineError(new QuarantinedUsagesOnSingleReservation
+			{
+				ReservationInstance = second,
+				QuarantinedUsages = new List<QuarantinedResourceUsageDefinition> { usage },
+			});
+
+			var result = new ResourceManagerTraceDataHandler(planApi).Translate(new[] { error });
+
+			var notAvailable = result[updated.ID].ErrorData.OfType<JobResourceNotAvailableError>().Single();
+			CollectionAssert.AreEquivalent(new[] { firstJobId, secondJobId }, notAvailable.ConflictingJobIds.ToArray());
+			Assert.AreEqual($"Resource '{resource.Name}' is not available during the requested time range. It is already in use by 2 other booking(s).", notAvailable.ErrorMessage);
+		}
+
+		[TestMethod]
+		public void Translate_Quarantine_UpdatedReservationReported_UsesTriggerRangeAndExcludesNonConflicts()
+		{
+			var (api, resources) = CreateContextWithResources(1, concurrency: 10);
+			var planApi = (MediaOpsPlanApi)api;
+			var resource = resources[0];
+			var start = DateTime.UtcNow.AddHours(1);
+			var updated = CreateStoredReservation(planApi, resource.CoreResourceId, start, 5, 8, Guid.NewGuid());
+			var firstJobId = Guid.NewGuid();
+			var extensionJobId = Guid.NewGuid();
+			CreateStoredReservation(planApi, resource.CoreResourceId, start, 0, 30, firstJobId);
+			CreateStoredReservation(planApi, resource.CoreResourceId, start, 10, 14, extensionJobId);
+			CreateStoredReservation(planApi, resource.CoreResourceId, start, 5, 15, Guid.NewGuid(), ReservationStatus.Ended);
+			CreateStoredReservation(planApi, resource.CoreResourceId, start, 5, 15, Guid.NewGuid(), ReservationStatus.Canceled);
+			CreateStoredReservation(planApi, resource.CoreResourceId, start, 5, 15, Guid.NewGuid(), ReservationStatus.Interrupted);
+			CreateStoredReservation(planApi, resource.CoreResourceId, start, 0, 5, Guid.NewGuid());
+			CreateStoredReservation(planApi, resource.CoreResourceId, start, 15, 20, Guid.NewGuid());
+
+			var usage = CreateQuarantinedUsage(resource.CoreResourceId, updated.ID);
+			usage.QuarantineTriggers.Single().ReservationUpdateTrigger.NewTimeRange = new TimeRangeUtc(start.AddMinutes(5), start.AddMinutes(15));
+			var error = CreateQuarantineError(new QuarantinedUsagesOnSingleReservation
+			{
+				ReservationInstance = updated,
+				QuarantinedUsages = new List<QuarantinedResourceUsageDefinition> { usage },
+			});
+
+			var result = new ResourceManagerTraceDataHandler(planApi).Translate(new[] { error });
+
+			var notAvailable = result[updated.ID].ErrorData.OfType<JobResourceNotAvailableError>().Single();
+			CollectionAssert.AreEquivalent(new[] { firstJobId, extensionJobId }, notAvailable.ConflictingJobIds.ToArray());
+			Assert.AreEqual($"Resource '{resource.Name}' is not available during the requested time range. It is already in use by 2 other booking(s).", notAvailable.ErrorMessage);
+		}
+
+		private static CoreReservation CreateStoredReservation(MediaOpsPlanApi api, Guid resourceId, DateTime origin, int startMinute, int endMinute, Guid jobId, ReservationStatus status = ReservationStatus.Pending)
+		{
+			var reservation = new CoreReservation(new TimeRangeUtc(origin.AddMinutes(startMinute), origin.AddMinutes(endMinute)))
+			{
+				ID = Guid.NewGuid(),
+				Name = Guid.NewGuid().ToString(),
+				Status = status,
+			};
+			reservation.Properties.Add(new KeyValuePair<string, object>("Job ID", jobId.ToString()));
+			reservation.ResourcesInReservationInstance.Add(new ServiceResourceUsageDefinition { GUID = resourceId });
+			var stored = api.CoreHelpers.ResourceManagerHelper.AddOrUpdateReservationInstances(reservation);
+			Assert.AreEqual(1, stored.Count(), "The test reservation must be persisted.");
+			return reservation;
 		}
 
 		[TestMethod]
