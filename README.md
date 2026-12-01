@@ -48,7 +48,8 @@ External resources:
 | Current-head PR approval targeting a `*.*.X` branch[^approval] | `MediaOps RC` | None |
 | Other current-head approvals | None | None |
 | Manual **Plan CICD** run | The `target_env` input | None |
-| Sunday at 01:00 UTC or manual **Plan Weekly** run | Legacy and QAOps on each target: `main` on `MediaOps RT`; highest numeric `<major>.<minor>.X` branch on `MediaOps RC` | None |
+| Sunday at 01:00 UTC (**Plan Weekly**) | `MediaOps RT`: legacy then QAOps; `MediaOps RC`: QAOps only | None |
+| Manual **Plan Weekly** run | Legacy then QAOps on both `MediaOps RT` and `MediaOps RC` | None |
 | Push to `main` or `*.*.X`, including a merge | None | Skyline CICD build only |
 | Push of a prerelease tag containing `-alpha` | None | Skyline CICD, followed by GitHub Packages publish |
 | Push of another prerelease tag | `MediaOps RC` | Skyline CICD builds and publishes to GitHub Packages after regression passes |
@@ -58,9 +59,9 @@ External resources:
 
 [^stable-tag]: The tagged commit must be contained in the matching `<major>.<minor>.X` branch. It can be the branch head or an earlier commit on that branch.
 
-[Plan Weekly](.github/workflows/Plan-Weekly.yml) runs on Sunday from the default branch (`main`). Once the workflow is on `main`, you can also start it from **Actions > Plan Weekly > Run workflow**. RT and RC progress independently. Each target uses one source commit for both backends: legacy runs first, followed by QAOps once the target is ready, even if legacy tests failed. A missing RC branch affects RC only. Both target branches need the **Plan CICD** dispatch inputs `use_qaops` and `source_sha` and the corresponding regression workflow and scripts.
+[Plan Weekly](.github/workflows/Plan-Weekly.yml) runs on Sunday from the default branch (`main`). Once the workflow is on `main`, you can also start it from **Actions > Plan Weekly > Run workflow**. RT and RC progress independently and pin one commit per target: `main` for RT and the highest numeric `<major>.<minor>.X` branch for RC. Where both backends run, QAOps uses the commit selected by legacy once the target is ready, even if legacy tests failed. On scheduled runs, RC QAOps selects the commit directly. A missing RC branch affects RC only. Both target branches need the **Plan CICD** dispatch inputs `use_qaops` and `source_sha` and the corresponding regression workflow and scripts.
 
-Plan Weekly waits for the exact runs it dispatches. Its summary links each attempt and reports **passed**, **passed on retry**, **failed**, or **incomplete**. A confirmed test failure retries only that target and backend, once, at the same commit and package version. Legacy redeploys before retesting. Prerequisite failures, cancellations, and missing results do not trigger a retry. If a deployment or remote run is unconfirmed, check the target before submitting more work. The weekly workflow succeeds only when all four combinations pass.
+Plan Weekly waits for the exact runs it dispatches. Its summary links each attempt and reports **passed**, **passed on retry**, **failed**, or **incomplete**. A confirmed test failure retries only that target and backend, once, at the same commit and package version. Legacy redeploys before retesting. Prerequisite failures, cancellations, and missing results do not trigger a retry. If a deployment or remote run is unconfirmed, check the target before submitting more work. The Sunday summary marks RC legacy **not scheduled** and requires the other three cases to pass. A manual run requires all four.
 
 The [Internal DataMiner CICD NuGet Solution workflow](.github/workflows/private-dataminer-cicd-internalnugetsolution.yml) runs separately for branch pushes, PRs, and manual runs.
 
@@ -76,7 +77,7 @@ The repository has one runnable C# MSTest suite. CI runs it in simulation for un
 
 ### CI execution
 
-On runs that [require live regression](#triggers-and-job-order), the repository variable **`USE_QAOPS`** selects the integration backend by default. A **Plan CICD** dispatch can override it for that run through `use_qaops`; the default, `repository`, uses the variable. Plan Weekly passes both values in separate dispatches:
+On runs that [require live regression](#triggers-and-job-order), the repository variable **`USE_QAOPS`** selects the integration backend by default. A **Plan CICD** dispatch can override it for that run through `use_qaops`; the default, `repository`, uses the variable. Plan Weekly sets the backend explicitly for each dispatch:
 
 - `true`: **QAOps Integration Tests** (`qaops_integration_tests`).
 - `false`: **Legacy Integration Tests** (`legacy_integration_tests`), using [Plan Regression](./.github/workflows/Plan-Regression.yml).

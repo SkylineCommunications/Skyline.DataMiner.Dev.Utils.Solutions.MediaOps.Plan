@@ -59,10 +59,18 @@ def target_source(target):
     return branch['name'], branch['commit']['sha']
 
 
+def weekly_backends(target):
+    """Return the backends in run order. The first pins the target's branch and SHA."""
+    if target == 'MediaOps RC' and os.environ.get('GITHUB_EVENT_NAME') == 'schedule':
+        return ('qaops',)
+    return ('legacy', 'qaops')
+
+
 def dispatch(target, backend, branch, sha):
-    if target not in ('MediaOps RT', 'MediaOps RC') or backend not in ('legacy', 'qaops'):
-        raise ValueError(f'Unknown weekly case: {target} / {backend}')
-    if backend == 'legacy':
+    backends = weekly_backends(target)
+    if target not in ('MediaOps RT', 'MediaOps RC') or backend not in backends:
+        raise ValueError(f'Unexpected weekly case: {target} / {backend}')
+    if backend == backends[0]:
         branch, sha = target_source(target)
     if not branch or not re.fullmatch(r'[0-9a-f]{40}', sha):
         raise ValueError('A regression needs the branch and full source SHA selected for its target')
@@ -203,7 +211,9 @@ def summarize(cases, stream):
     print('|---|---|---|---|---|', file=stream)
     passed = True
     for target in ('rt', 'rc'):
-        source = cases[f'{target}_legacy'].get('outputs') or {}
+        target_name = f'MediaOps {target.upper()}'
+        backends = weekly_backends(target_name)
+        source = cases[f'{target}_{backends[0]}'].get('outputs') or {}
         for backend in ('legacy', 'qaops'):
             case = cases[f'{target}_{backend}']
             values = case.get('outputs') or {}
@@ -211,7 +221,12 @@ def summarize(cases, stream):
             status = 'incomplete'
             revision = (values.get('branch'), values.get('sha'))
             same_source = all(revision) and revision == (source.get('branch'), source.get('sha'))
-            if case['result'] == 'success' and values.get('run_id') and same_source:
+            if backend not in backends:
+                if case['result'] == 'skipped':
+                    print(f'| {target_name} | {backend} | - | - | not scheduled |', file=stream)
+                    continue
+                status = 'unexpected run'
+            elif case['result'] == 'success' and values.get('run_id') and same_source:
                 if (first, second or '') == ('passed', ''):
                     status = 'passed'
                 elif first == 'failed' and second in ('passed', 'failed'):
@@ -228,7 +243,7 @@ def summarize(cases, stream):
                     links.append(f'[retry unconfirmed]({url})')
             branch = values.get('branch') or source.get('branch') or 'unresolved'
             sha = values.get('sha') or source.get('sha') or 'unknown'
-            print(f'| MediaOps {target.upper()} | {backend} | `{branch}` / `{sha}` | {", ".join(links) or "not started"} | {status} |', file=stream)
+            print(f'| {target_name} | {backend} | `{branch}` / `{sha}` | {", ".join(links) or "not started"} | {status} |', file=stream)
     return passed
 
 

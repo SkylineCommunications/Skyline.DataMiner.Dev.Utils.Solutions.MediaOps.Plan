@@ -19,6 +19,7 @@ jobs:
 
   rc_legacy:
     name: RC / Legacy
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     uses: ./.github/workflows/Plan-Weekly-Case.yml
     with:
       target: MediaOps RC
@@ -38,7 +39,9 @@ jobs:
   rc_qaops:
     name: RC / QAOps
     needs: rc_legacy
-    if: ${{ !cancelled() && needs.rc_legacy.outputs.target_ready == 'true' }}
+    if: >-
+      ${{ !cancelled() && (needs.rc_legacy.outputs.target_ready == 'true' ||
+          (github.event_name == 'schedule' && needs.rc_legacy.result == 'skipped')) }}
     uses: ./.github/workflows/Plan-Weekly-Case.yml
     with:
       target: MediaOps RC
@@ -59,7 +62,7 @@ jobs:
         with:
           sparse-checkout: .github/scripts
           persist-credentials: false
-      - name: Require all four regression results
+      - name: Require each expected regression result
         env:
           CASES: ${{ toJSON(needs) }}
         run: python3 .github/scripts/weekly_regression.py summary
