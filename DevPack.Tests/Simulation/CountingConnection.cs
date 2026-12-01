@@ -22,7 +22,7 @@
 
 	/// <summary>
 	/// Wraps a connection and counts the reads of orchestration settings (configuration DOM instances), profile
-	/// parameters, jobs, recurring jobs, workflows, resource pools and properties that pass through it, so tests can verify when these are read.
+	/// parameters, jobs, recurring jobs, workflows, resource pools, resources and properties that pass through it, so tests can verify when these are read.
 	/// </summary>
 	internal sealed class CountingConnection : IConnection
 	{
@@ -33,6 +33,7 @@
 		private static readonly string RecurringJobDefinitionId = WorkflowDefinitions.RecurringJobs.Id.ToString();
 		private static readonly string WorkflowDefinitionId = WorkflowDefinitions.Workflows.Id.ToString();
 		private static readonly string ResourcePoolDefinitionId = ResourceStudioDefinitions.Resourcepool.Id.ToString();
+		private static readonly string ResourceDefinitionId = ResourceStudioDefinitions.Resource.Id.ToString();
 		private static readonly string PropertyDefinitionId = PropertiesDefinitions.Property.Id.ToString();
 		private static readonly string PropertyValuesDefinitionId = PropertiesDefinitions.PropertyValues.Id.ToString();
 
@@ -43,6 +44,7 @@
 		private int jobReads;
 		private int workflowReads;
 		private int resourcePoolReads;
+		private int resourceReads;
 		private int propertyReads;
 		private int propertyValuesReads;
 
@@ -82,6 +84,11 @@
 		internal int ResourcePoolReads => Volatile.Read(ref resourcePoolReads);
 
 		/// <summary>
+		/// Gets the number of reads of resource DOM instances, both partial and full.
+		/// </summary>
+		internal int ResourceReads => Volatile.Read(ref resourceReads);
+
+		/// <summary>
 		/// Gets the number of reads of property definition DOM instances.
 		/// </summary>
 		internal int PropertyReads => Volatile.Read(ref propertyReads);
@@ -103,6 +110,7 @@
 			Interlocked.Exchange(ref jobReads, 0);
 			Interlocked.Exchange(ref workflowReads, 0);
 			Interlocked.Exchange(ref resourcePoolReads, 0);
+			Interlocked.Exchange(ref resourceReads, 0);
 			Interlocked.Exchange(ref propertyReads, 0);
 			Interlocked.Exchange(ref propertyValuesReads, 0);
 
@@ -170,6 +178,11 @@
 			if (Contains(filter, ResourcePoolDefinitionId))
 			{
 				Interlocked.Increment(ref resourcePoolReads);
+			}
+
+			if (Contains(filter, ResourceDefinitionId))
+			{
+				Interlocked.Increment(ref resourceReads);
 			}
 
 			if (Contains(filter, PropertyDefinitionId))
