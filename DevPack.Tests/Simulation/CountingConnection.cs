@@ -13,20 +13,28 @@ namespace RT_MediaOps.Plan.Simulation
 
 	using Parameter = Skyline.DataMiner.Net.Profiles.Parameter;
 	using WorkflowDefinitions = Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcWorkflow.SlcWorkflowIds.Definitions;
+	using PropertiesDefinitions = Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcProperties.SlcPropertiesIds.Definitions;
 	using ResourceStudioDefinitions = Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcResource_Studio.SlcResource_StudioIds.Definitions;
 
 	/// <summary>
-	/// Wraps a connection and counts the reads of orchestration settings (configuration DOM instances) and profile
-	/// parameters that pass through it, so tests can verify when these are read.
+	/// Wraps a connection and counts the reads of orchestration settings (configuration DOM instances), profile
+	/// parameters, jobs and properties that pass through it, so tests can verify when these are read.
 	/// </summary>
 	internal sealed class CountingConnection : IConnection
 	{
 		private static readonly string WorkflowConfigurationDefinitionId = WorkflowDefinitions.Configuration.Id.ToString();
 		private static readonly string ResourceStudioConfigurationDefinitionId = ResourceStudioDefinitions.Configuration.Id.ToString();
 
+		private static readonly string JobDefinitionId = WorkflowDefinitions.Jobs.Id.ToString();
+		private static readonly string PropertyDefinitionId = PropertiesDefinitions.Property.Id.ToString();
+		private static readonly string PropertyValuesDefinitionId = PropertiesDefinitions.PropertyValues.Id.ToString();
+
 		private readonly IConnection inner;
 		private int configurationReads;
 		private int profileParameterReads;
+		private int jobReads;
+		private int propertyReads;
+		private int propertyValuesReads;
 
 		internal CountingConnection(IConnection inner)
 		{
@@ -44,6 +52,21 @@ namespace RT_MediaOps.Plan.Simulation
 		internal int ProfileParameterReads => Volatile.Read(ref profileParameterReads);
 
 		/// <summary>
+		/// Gets the number of reads of job DOM instances.
+		/// </summary>
+		internal int JobReads => Volatile.Read(ref jobReads);
+
+		/// <summary>
+		/// Gets the number of reads of property definition DOM instances.
+		/// </summary>
+		internal int PropertyReads => Volatile.Read(ref propertyReads);
+
+		/// <summary>
+		/// Gets the number of reads of property value DOM instances.
+		/// </summary>
+		internal int PropertyValuesReads => Volatile.Read(ref propertyValuesReads);
+
+		/// <summary>
 		/// Gets or sets a value indicating whether the next configuration read fails, like a read that times out.
 		/// </summary>
 		internal bool FailNextConfigurationRead { get; set; }
@@ -52,10 +75,15 @@ namespace RT_MediaOps.Plan.Simulation
 		{
 			Interlocked.Exchange(ref configurationReads, 0);
 			Interlocked.Exchange(ref profileParameterReads, 0);
+			Interlocked.Exchange(ref jobReads, 0);
+			Interlocked.Exchange(ref propertyReads, 0);
+			Interlocked.Exchange(ref propertyValuesReads, 0);
 		}
 
 		private void Count(DMSMessage message)
 		{
+			CountDomRead(message);
+
 			switch (message)
 			{
 				case ManagerStoreReadRequest<DomInstance> read when IsConfigurationFilter(read.Query?.Filter?.ToString()):
@@ -73,6 +101,44 @@ namespace RT_MediaOps.Plan.Simulation
 					Interlocked.Increment(ref profileParameterReads);
 					break;
 			}
+		}
+
+		private void CountDomRead(DMSMessage message)
+		{
+			string? filter;
+			switch (message)
+			{
+				case ManagerStoreReadRequest<DomInstance> read:
+					filter = read.Query?.Filter?.ToString();
+					break;
+
+				case ManagerStoreStartPagingRequest<DomInstance> paging:
+					filter = paging.Filter?.ToString();
+					break;
+
+				default:
+					return;
+			}
+
+			if (Contains(filter, JobDefinitionId))
+			{
+				Interlocked.Increment(ref jobReads);
+			}
+
+			if (Contains(filter, PropertyDefinitionId))
+			{
+				Interlocked.Increment(ref propertyReads);
+			}
+
+			if (Contains(filter, PropertyValuesDefinitionId))
+			{
+				Interlocked.Increment(ref propertyValuesReads);
+			}
+		}
+
+		private static bool Contains(string? filter, string definitionId)
+		{
+			return filter != null && filter.IndexOf(definitionId, StringComparison.OrdinalIgnoreCase) >= 0;
 		}
 
 		private void ThrowIfConfigurationReadMustFail()
