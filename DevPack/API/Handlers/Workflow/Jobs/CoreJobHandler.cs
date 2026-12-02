@@ -302,7 +302,7 @@
 				return outcomes;
 			}
 
-			planApi.CoreHelpers.ResourceManagerHelper.TryCreateOrUpdateReservationInstancesInBatches(reservationsToCreateOrUpdate, out var result, traceDataHandler: new ResourceManagerTraceDataHandler(planApi), newReservationIds: newReservationIds);
+			planApi.CoreHelpers.ResourceManagerHelper.TryCreateOrUpdateReservationInstancesInBatches(reservationsToCreateOrUpdate, out var result, traceDataHandlerFactory: batch => new ResourceManagerTraceDataHandler(planApi, batch), newReservationIds: newReservationIds);
 
 			foreach (var id in result.UnsuccessfulIds)
 			{

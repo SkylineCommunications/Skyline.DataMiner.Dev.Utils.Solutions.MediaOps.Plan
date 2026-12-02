@@ -14,6 +14,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	using Skyline.DataMiner.Net.ResourceManager.Helpers;
 	using Skyline.DataMiner.Net.ResourceManager.Objects;
 	using Skyline.DataMiner.Net.ResponseErrorData;
+	using Skyline.DataMiner.Net.SRM.Capabilities;
 	using Skyline.DataMiner.Net.SRM.Quarantine;
 	using Skyline.DataMiner.Net.Time;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
@@ -21,6 +22,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcResource_Studio;
 
 	using CoreReservation = Net.ResourceManager.Objects.ReservationInstance;
+	using CoreResource = Net.Messages.Resource;
 
 	// Translates core ResourceManager errors into DevPack job resource errors keyed per reservation (SubjectId). The resource,
 	// capacity and capability ids are surfaced; the consumer is responsible for resolving the capacity and capability ids to names.
@@ -28,13 +30,16 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	{
 		private readonly MediaOpsPlanApi planApi;
 
+		private readonly IReadOnlyDictionary<Guid, CoreReservation> submittedReservations;
+
 		private readonly Dictionary<Guid, MediaOpsTraceData> traceDataPerReservationId = new Dictionary<Guid, MediaOpsTraceData>();
 
 		private readonly Dictionary<Guid, string> resourceNameByDomId = new Dictionary<Guid, string>();
 
-		public ResourceManagerTraceDataHandler(MediaOpsPlanApi planApi)
+		public ResourceManagerTraceDataHandler(MediaOpsPlanApi planApi, IEnumerable<CoreReservation> submittedReservations = null)
 		{
 			this.planApi = planApi ?? throw new ArgumentNullException(nameof(planApi));
+			this.submittedReservations = (submittedReservations ?? Enumerable.Empty<CoreReservation>()).ToDictionary(x => x.ID);
 		}
 
 		public IReadOnlyDictionary<Guid, MediaOpsTraceData> Translate(ICollection<ResourceManagerErrorData> resourceManagerErrors)
@@ -223,7 +228,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 						var key = Tuple.Create(reservationId, domResourceId);
 						if (!unavailableResources.TryGetValue(key, out var unavailableResource))
 						{
-							unavailableResource = new UnavailableResource(reservationId, domResourceId, usage.CoreResourceId);
+							submittedReservations.TryGetValue(reservationId, out var submittedReservation);
+							unavailableResource = new UnavailableResource(reservationId, domResourceId, usage.CoreResourceId, submittedReservation);
 							unavailableResources.Add(key, unavailableResource);
 						}
 
@@ -268,7 +274,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				.ToList();
 		}
 
-		// The payload may report only some conflicting bookings, so supplement it with overlapping bookings from storage.
+		// Overlap alone does not establish a conflict: concurrent usages can coexist.
 		private void AddConflictingReservationsFromStorage(ICollection<UnavailableResource> unavailableResources)
 		{
 			if (unavailableResources.Count == 0)
@@ -284,20 +290,109 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			var reservations = planApi.CoreHelpers.ResourceManagerHelper.GetReservationInstances(unavailableResources, Filter)
 				.Where(x => x != null && ClaimsResources(x))
 				.ToList();
+			var resourcesById = planApi.CoreHelpers.ResourceManagerHelper
+				.GetResources(unavailableResources.Select(x => x.CoreResourceId), id => Skyline.DataMiner.Net.Messages.ResourceExposers.ID.Equal(id))
+				.ToDictionary(x => x.ID);
 
 			foreach (var unavailableResource in unavailableResources)
 			{
-				var conflictingReservations = reservations.Where(x =>
+				if (unavailableResource.SubmittedReservation == null)
+				{
+					planApi.Logger.Warning(this, $"Cannot check overlapping bookings for reservation {unavailableResource.ReservationId}: the submitted reservation is unavailable.");
+					continue;
+				}
+
+				if (!resourcesById.TryGetValue(unavailableResource.CoreResourceId, out var resource))
+				{
+					planApi.Logger.Warning(this, $"Cannot check overlapping bookings for core resource {unavailableResource.CoreResourceId}: the resource is unavailable.");
+					continue;
+				}
+
+				var candidates = reservations.Where(x =>
 					x.ID != unavailableResource.ReservationId
+					&& !submittedReservations.ContainsKey(x.ID)
 					&& x.ResourcesInReservationInstance.Any(y => y.GUID == unavailableResource.CoreResourceId)
 					&& x.TimeRange.Start < unavailableResource.RequestedTimeRange.Stop
-					&& unavailableResource.RequestedTimeRange.Start < x.TimeRange.Stop);
+					&& unavailableResource.RequestedTimeRange.Start < x.TimeRange.Stop)
+					.Concat(submittedReservations.Values.Where(x =>
+						x.ID != unavailableResource.ReservationId
+						&& ClaimsResources(x)
+						&& x.ResourcesInReservationInstance.Any(y => y.GUID == unavailableResource.CoreResourceId)
+						&& x.TimeRange.Start < unavailableResource.RequestedTimeRange.Stop
+						&& unavailableResource.RequestedTimeRange.Start < x.TimeRange.Stop))
+					.ToList();
+				var concurrencyConflicts = GetConcurrencyConflicts(unavailableResource, resource.MaxConcurrency, candidates);
 
-				foreach (var reservation in conflictingReservations)
+				foreach (var reservation in candidates)
 				{
-					unavailableResource.AddConflictingReservation(reservation);
+					if (concurrencyConflicts.Contains(reservation.ID)
+						|| HasTimeDependentCapabilityConflict(unavailableResource, resource, reservation))
+					{
+						unavailableResource.AddConflictingReservation(reservation);
+					}
 				}
 			}
+		}
+
+		private static HashSet<Guid> GetConcurrencyConflicts(UnavailableResource unavailableResource, int maxConcurrency, IReadOnlyCollection<CoreReservation> candidates)
+		{
+			var requested = unavailableResource.SubmittedReservation;
+			var resourceId = unavailableResource.CoreResourceId;
+			var requestedCount = requested.ResourcesInReservationInstance.Count(x => x.GUID == resourceId);
+			if (requestedCount == 0)
+			{
+				return new HashSet<Guid>();
+			}
+
+			var range = unavailableResource.RequestedTimeRange;
+			DateTime Start(CoreReservation x) => x.TimeRange.Start > range.Start ? x.TimeRange.Start : range.Start;
+			DateTime End(CoreReservation x) => x.TimeRange.Stop < range.Stop ? x.TimeRange.Stop : range.Stop;
+
+			var events = candidates.SelectMany(x =>
+			{
+				var count = x.ResourcesInReservationInstance.Count(y => y.GUID == resourceId);
+				return new[] { (Time: Start(x), Delta: count), (Time: End(x), Delta: -count) };
+			})
+				.Concat(new[] { (Time: range.Start, Delta: 0), (Time: range.Stop, Delta: 0) })
+				.GroupBy(x => x.Time)
+				.Select(x => (Time: x.Key, Delta: x.Sum(y => y.Delta)))
+				.OrderBy(x => x.Time)
+				.ToList();
+			var eventIndices = events.Select((x, i) => (x.Time, Index: i)).ToDictionary(x => x.Time, x => x.Index);
+			// Prefix counts let each booking be checked for an overloaded interval without rescanning all usages.
+			var overloadedPrefix = new int[events.Count];
+			var activeCount = requestedCount;
+			for (var i = 0; i < events.Count - 1; i++)
+			{
+				activeCount += events[i].Delta;
+				overloadedPrefix[i + 1] = overloadedPrefix[i] + (activeCount > Math.Max(1, maxConcurrency) ? 1 : 0);
+			}
+
+			return candidates.Where(x => overloadedPrefix[eventIndices[End(x)]] > overloadedPrefix[eventIndices[Start(x)]])
+				.Select(x => x.ID)
+				.ToHashSet();
+		}
+
+		private static bool HasTimeDependentCapabilityConflict(UnavailableResource unavailableResource, CoreResource resource, CoreReservation candidate)
+		{
+			var dynamicCapabilityIds = (resource.Capabilities ?? Enumerable.Empty<ResourceCapability>())
+				.Where(x => x.IsTimeDynamic)
+				.Select(x => x.CapabilityProfileID)
+				.ToHashSet();
+			var requestedCapabilities = unavailableResource.SubmittedReservation.ResourcesInReservationInstance
+				.OfType<ServiceResourceUsageDefinition>()
+				.Where(x => x.GUID == unavailableResource.CoreResourceId)
+				.SelectMany(x => x.RequiredCapabilities ?? Enumerable.Empty<ResourceCapabilityUsage>())
+				.Where(x => dynamicCapabilityIds.Contains(x.CapabilityProfileID) && x.RequiredString != null)
+				.ToList();
+
+			return candidate.ResourcesInReservationInstance
+				.OfType<ServiceResourceUsageDefinition>()
+				.Where(x => x.GUID == unavailableResource.CoreResourceId)
+				.SelectMany(x => x.RequiredCapabilities ?? Enumerable.Empty<ResourceCapabilityUsage>())
+				.Any(x => x.RequiredString != null && requestedCapabilities.Any(y =>
+					y.CapabilityProfileID == x.CapabilityProfileID
+					&& !String.Equals(y.RequiredString, x.RequiredString, StringComparison.Ordinal)));
 		}
 
 		private static bool ClaimsResources(CoreReservation reservation)
@@ -562,11 +657,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 			private TimeRangeUtc reportedTimeRange;
 
-			public UnavailableResource(Guid reservationId, Guid domResourceId, Guid coreResourceId)
+			public UnavailableResource(Guid reservationId, Guid domResourceId, Guid coreResourceId, CoreReservation submittedReservation)
 			{
 				ReservationId = reservationId;
 				DomResourceId = domResourceId;
 				CoreResourceId = coreResourceId;
+				SubmittedReservation = submittedReservation;
 			}
 
 			public Guid ReservationId { get; }
@@ -575,7 +671,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 			public Guid CoreResourceId { get; }
 
-			public TimeRangeUtc RequestedTimeRange => triggeredTimeRange ?? reportedTimeRange;
+			public CoreReservation SubmittedReservation { get; }
+
+			public TimeRangeUtc RequestedTimeRange => triggeredTimeRange ?? SubmittedReservation?.TimeRange ?? reportedTimeRange;
 
 			public IEnumerable<CoreReservation> ConflictingReservations => conflictingReservationsById.Values;
 
