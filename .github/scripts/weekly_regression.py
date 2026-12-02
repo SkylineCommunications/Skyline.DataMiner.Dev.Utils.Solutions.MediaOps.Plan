@@ -10,6 +10,9 @@ import tempfile
 import time
 
 
+WEEKLY_BACKENDS = {'MediaOps RT': ('qaops', 'legacy'), 'MediaOps RC': ('qaops',)}
+
+
 def gh(args, *, body=None, read_only=True):
     # A lost response to a POST can mean GitHub already started the run. Never replay it.
     delays = (0, 5, 15) if read_only else (0,)
@@ -50,28 +53,20 @@ def run_url(run_id):
 def target_source(target):
     if target == 'MediaOps RT':
         branch = api('branches/main')
-    else:
+    elif target == 'MediaOps RC':
         branches = [branch for page in api('branches?per_page=100', paginate=True) for branch in page
                     if re.fullmatch(r'[0-9]+\.[0-9]+\.X', branch['name'])]
         if not branches:
             raise ValueError('No numeric major.minor.X release branch found for MediaOps RC')
         branch = max(branches, key=lambda ref: tuple(map(int, ref['name'].split('.')[:2])))
+    else:
+        raise ValueError(f'Unknown weekly target: {target}')
     return branch['name'], branch['commit']['sha']
 
 
-def weekly_backends(target):
-    """Return the backends in run order. The first pins the target's branch and SHA."""
-    if target == 'MediaOps RC' and os.environ.get('GITHUB_EVENT_NAME') == 'schedule':
-        return ('qaops',)
-    return ('legacy', 'qaops')
-
-
 def dispatch(target, backend, branch, sha):
-    backends = weekly_backends(target)
-    if target not in ('MediaOps RT', 'MediaOps RC') or backend not in backends:
+    if backend not in WEEKLY_BACKENDS.get(target, ()):
         raise ValueError(f'Unexpected weekly case: {target} / {backend}')
-    if backend == backends[0]:
-        branch, sha = target_source(target)
     if not branch or not re.fullmatch(r'[0-9a-f]{40}', sha):
         raise ValueError('A regression needs the branch and full source SHA selected for its target')
     output('branch', branch)
@@ -102,7 +97,7 @@ def wait_for_attempt(path, attempt):
         if run['run_attempt'] == attempt and run['status'] == 'completed':
             return run['conclusion']
         time.sleep(45)
-    raise TimeoutError('Timed out waiting for the child; no further regression will be submitted on this target')
+    raise TimeoutError(f'Timed out waiting for child attempt {attempt}; its result is unconfirmed')
 
 
 def gate_record(run_id, attempt):
@@ -135,45 +130,41 @@ def qaops_outcome(result):
     return 'incomplete'
 
 
-def legacy_target_ready(jobs, deploy):
+def legacy_test_failure(jobs):
     if jobs.get('QAOps Integration Tests', {}).get('conclusion') != 'skipped':
         return False
-    if jobs.get('Legacy Integration Tests', {}).get('conclusion') == 'skipped':
-        return True  # A CI prerequisite failed before touching the target.
     if any(job['conclusion'] not in ('success', 'failure', 'skipped') for job in jobs.values()):
         return False
-    return deploy.get('conclusion') == 'success' or any(
-        step['name'] == 'Volatile upload and deploy regression package' and step['conclusion'] == 'skipped'
-        for step in deploy.get('steps', [])
+    failed_jobs = [job for name, job in jobs.items()
+                   if name.startswith('Legacy Integration Tests / ') and job['conclusion'] == 'failure']
+    return bool(failed_jobs) and all(
+        any(step['name'] == 'Confirm failed regression tests in TRX' and step['conclusion'] == 'success'
+            for step in job.get('steps', []))
+        for job in failed_jobs
     )
 
 
 def classify(conclusion, record, jobs, target, backend, sha):
     by_name = {job['name']: job for job in jobs}
     deploy = by_name.get(f'Legacy Integration Tests / Deploy to {target}', {})
-    ready = backend == 'legacy' and conclusion in ('success', 'failure') and legacy_target_ready(by_name, deploy)
     if (record.get('target'), record.get('backend'), record.get('sha')) != (target, backend, sha):
-        return 'incomplete', ready
+        return 'incomplete'
     unused = 'legacy' if backend == 'qaops' else 'qaops'
     if record.get(unused) != 'skipped':
-        return 'incomplete', False
+        return 'incomplete'
     # A manual partial rerun can reuse a previous deployment or backend result. Only credit work in this attempt.
     if backend == 'legacy' and deploy.get('conclusion') != 'success':
-        return 'incomplete', ready
+        return 'incomplete'
     if backend == 'qaops' and by_name.get('QAOps Integration Tests', {}).get('conclusion') != record.get('qaops'):
-        return 'incomplete', False
+        return 'incomplete'
     if conclusion == record.get('gate') == record.get(backend) == 'success':
-        return 'passed', True
+        return 'passed'
     if conclusion == record.get('gate') == record.get(backend) == 'failure':
         if backend == 'qaops' and record.get('qaops_test_failure') is True:
-            return 'failed', True
-        if ready and any(
-            step['name'] == 'Confirm failed regression tests in TRX' and step['conclusion'] == 'success'
-            for job in jobs if job['name'].startswith('Legacy Integration Tests / ') and job['conclusion'] == 'failure'
-            for step in job.get('steps', [])
-        ):
-            return 'failed', True
-    return 'incomplete', ready
+            return 'failed'
+        if backend == 'legacy' and legacy_test_failure(by_name):
+            return 'failed'
+    return 'incomplete'
 
 
 def observe(run_id, attempt, target, backend, sha):
@@ -193,7 +184,7 @@ def observe(run_id, attempt, target, backend, sha):
 
     conclusion = wait_for_attempt(path, attempt)
     if conclusion not in ('success', 'failure'):
-        return 'incomplete', False
+        return 'incomplete'
     pages = api(f'{path}/attempts/{attempt}/jobs?per_page=100', paginate=True)
     jobs = [job for page in pages for job in page['jobs'] if job.get('run_attempt') == attempt]
     gate = next((job for job in jobs if job['name'] == 'Integration Tests'), {})
@@ -212,21 +203,21 @@ def summarize(cases, stream):
     passed = True
     for target in ('rt', 'rc'):
         target_name = f'MediaOps {target.upper()}'
-        backends = weekly_backends(target_name)
-        source = cases[f'{target}_{backends[0]}'].get('outputs') or {}
-        for backend in ('legacy', 'qaops'):
-            case = cases[f'{target}_{backend}']
+        pin = cases.get(f'{target}_source', {})
+        source = pin.get('outputs') or {}
+        for backend in ('qaops', 'legacy'):
+            case = cases.get(f'{target}_{backend}', {})
             values = case.get('outputs') or {}
             first, second = values.get('first'), values.get('second')
             status = 'incomplete'
             revision = (values.get('branch'), values.get('sha'))
             same_source = all(revision) and revision == (source.get('branch'), source.get('sha'))
-            if backend not in backends:
-                if case['result'] == 'skipped':
+            if backend not in WEEKLY_BACKENDS[target_name]:
+                if not case or case.get('result') == 'skipped':
                     print(f'| {target_name} | {backend} | - | - | not scheduled |', file=stream)
                     continue
                 status = 'unexpected run'
-            elif case['result'] == 'success' and values.get('run_id') and same_source:
+            elif pin.get('result') == case.get('result') == 'success' and values.get('run_id') and same_source:
                 if (first, second or '') == ('passed', ''):
                     status = 'passed'
                 elif first == 'failed' and second in ('passed', 'failed'):
@@ -261,15 +252,21 @@ def main(command):
     if command == 'summary':
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream:
             return 0 if summarize(json.loads(os.environ['CASES']), stream) else 1
-    target, backend = os.environ['TARGET_ENV'], os.environ['BACKEND']
+    target = os.environ['TARGET_ENV']
+    if command == 'source':
+        branch, sha = target_source(target)
+        output('branch', branch)
+        output('sha', sha)
+        print(f'{target}: pinned {branch} at {sha}')
+        return 0
+    backend = os.environ['BACKEND']
     if command == 'dispatch':
         dispatch(target, backend, os.environ['SOURCE_BRANCH'], os.environ['SOURCE_SHA'])
     else:
         attempt = {'first': 1, 'retry': 2}[command]
-        outcome, ready = observe(int(os.environ['CHILD_RUN_ID']), attempt, target, backend, os.environ['SOURCE_SHA'])
+        outcome = observe(int(os.environ['CHILD_RUN_ID']), attempt, target, backend, os.environ['SOURCE_SHA'])
         print(f'{target} / {backend}, attempt {attempt}: {outcome}', flush=True)
         output('outcome', outcome)
-        output('ready', 'true' if ready else 'false')
     return 0
 
 
