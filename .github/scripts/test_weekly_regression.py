@@ -1,15 +1,18 @@
 import io
 import os
+from pathlib import Path
 import unittest
 from unittest.mock import call, patch
+
+import yaml
 
 import weekly_regression as weekly
 
 
 SHA = 'a' * 40
-TARGET = 'MediaOps RC'
-REPO_ENV = {'GITHUB_SERVER_URL': 'https://github.com', 'GITHUB_REPOSITORY': 'owner/plan',
-            'GITHUB_EVENT_NAME': 'workflow_dispatch'}
+TARGET = 'MediaOps RT'
+RC = 'MediaOps RC'
+REPO_ENV = {'GITHUB_SERVER_URL': 'https://github.com', 'GITHUB_REPOSITORY': 'owner/plan'}
 
 
 def gate(backend, result):
@@ -25,74 +28,119 @@ def job(name, conclusion, *steps, attempt=1):
 
 def passing_weekly_cases():
     cases = {}
-    for run_id, name in enumerate(('rt_legacy', 'rt_qaops', 'rc_legacy', 'rc_qaops'), 1):
-        branch = 'main' if name.startswith('rt_') else '2.0.X'
-        outputs = {'first': 'passed', 'branch': branch, 'sha': SHA, 'run_id': str(run_id)}
-        cases[name] = {'result': 'success', 'outputs': outputs}
+    run_id = 0
+    for target, branch, sha, backends in (('rt', 'main', SHA, ('qaops', 'legacy')),
+                                         ('rc', '2.0.X', 'c' * 40, ('qaops',))):
+        source = {'branch': branch, 'sha': sha}
+        cases[f'{target}_source'] = {'result': 'success', 'outputs': source}
+        for backend in backends:
+            run_id += 1
+            case = dict(source, first='passed', run_id=str(run_id))
+            cases[f'{target}_{backend}'] = {'result': 'success', 'outputs': case}
     return cases
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_sunday_and_manual_use_three_cases_and_rt_legacy_waits_only_for_qaops_to_finish(self):
+        path = Path(__file__).resolve().parents[1] / 'workflows' / 'Plan-Weekly.yml'
+        workflow = yaml.load(path.read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow['name'], 'Plan Weekly')
+        self.assertCountEqual(workflow['on'], ['schedule', 'workflow_dispatch'])
+        self.assertEqual(workflow['on']['schedule'], [{'cron': '0 1 * * 0'}])
+        jobs = workflow['jobs']
+        cases = {name: job for name, job in jobs.items() if 'uses' in job}
+        self.assertCountEqual(cases, ['rt_qaops', 'rt_legacy', 'rc_qaops'])
+        for target in ('rt', 'rc'):
+            source = f'{target}_source'
+            self.assertNotIn('needs', jobs[source])
+            self.assertEqual(jobs[source]['env']['TARGET_ENV'], f'MediaOps {target.upper()}')
+            self.assertEqual(jobs[f'{target}_qaops']['needs'], source)
+            self.assertNotIn('if', jobs[f'{target}_qaops'])
+        for name, case in cases.items():
+            target, backend = name.split('_')
+            self.assertEqual(case['uses'], './.github/workflows/Plan-Weekly-Case.yml')
+            self.assertEqual(case['with'], {
+                'target': f'MediaOps {target.upper()}', 'backend': backend,
+                'branch': '${{ needs.%s_source.outputs.branch }}' % target,
+                'sha': '${{ needs.%s_source.outputs.sha }}' % target,
+            })
+        self.assertCountEqual(jobs['rt_legacy']['needs'], ['rt_source', 'rt_qaops'])
+        self.assertEqual(jobs['rt_legacy']['if'], "${{ !cancelled() && needs.rt_source.result == 'success' }}")
+        self.assertCountEqual(jobs['results']['needs'], ['rt_source', 'rc_source', *cases])
+        self.assertEqual(jobs['results']['if'], '${{ !cancelled() }}')
 
 
 @patch.dict(os.environ, REPO_ENV)
 class DispatchTests(unittest.TestCase):
     @patch.object(weekly, 'output')
     @patch.object(weekly, 'api')
-    def test_numeric_rc_is_resolved_once_and_both_backends_receive_its_sha(self, api, output):
+    def test_numeric_rc_is_resolved_once_for_qaops(self, api, output):
         def branch(name, sha):
             return {'name': name, 'commit': {'sha': sha}}
 
         api.side_effect = [
             [[branch('2.9.X', 'b' * 40), branch('backup_9.0.X', 'c' * 40)], [branch('2.10.X', SHA)]],
-            {'workflow_run_id': 123}, {'workflow_run_id': 124},
+            {'workflow_run_id': 123},
         ]
-        weekly.dispatch(TARGET, 'legacy', '', '')
-        weekly.dispatch(TARGET, 'qaops', '2.10.X', SHA)
+        branch_name, sha = weekly.target_source(RC)
+        weekly.dispatch(RC, 'qaops', branch_name, sha)
         self.assertEqual(api.call_args_list, [
             call('branches?per_page=100', paginate=True),
             call('actions/workflows/Plan-CICD.yml/dispatches', post={
-                'ref': '2.10.X', 'inputs': {'target_env': TARGET, 'use_qaops': 'false', 'source_sha': SHA}}),
-            call('actions/workflows/Plan-CICD.yml/dispatches', post={
-                'ref': '2.10.X', 'inputs': {'target_env': TARGET, 'use_qaops': 'true', 'source_sha': SHA}}),
+                'ref': '2.10.X', 'inputs': {'target_env': RC, 'use_qaops': 'true', 'source_sha': SHA}}),
         ])
         self.assertIn(call('run_id', 123), output.call_args_list)
-        self.assertIn(call('run_id', 124), output.call_args_list)
 
-    @patch.dict(os.environ, GITHUB_EVENT_NAME='schedule')
     @patch.object(weekly, 'output')
     @patch.object(weekly, 'api')
-    def test_scheduled_rc_pins_the_release_in_qaops_without_dispatching_legacy(self, api, output):
-        with self.assertRaisesRegex(ValueError, 'Unexpected weekly case'):
-            weekly.dispatch(TARGET, 'legacy', '', '')
-        api.assert_not_called()
-
-        release = {'name': '2.10.X', 'commit': {'sha': SHA}}
-        api.side_effect = [[[release]], {'workflow_run_id': 123}]
-        weekly.dispatch(TARGET, 'qaops', '', '')
+    def test_rt_legacy_uses_the_same_pin_after_a_rejected_qaops_dispatch(self, api, output):
+        api.side_effect = [{'name': 'main', 'commit': {'sha': SHA}}, RuntimeError('dispatch rejected'),
+                           {'workflow_run_id': 124}]
+        branch, sha = weekly.target_source(TARGET)
+        with self.assertRaisesRegex(RuntimeError, 'dispatch rejected'):
+            weekly.dispatch(TARGET, 'qaops', branch, sha)
+        weekly.dispatch(TARGET, 'legacy', branch, sha)
         self.assertEqual(api.call_args_list, [
-            call('branches?per_page=100', paginate=True),
+            call('branches/main'),
             call('actions/workflows/Plan-CICD.yml/dispatches', post={
-                'ref': '2.10.X', 'inputs': {'target_env': TARGET, 'use_qaops': 'true', 'source_sha': SHA}}),
+                'ref': 'main', 'inputs': {'target_env': TARGET, 'use_qaops': 'true', 'source_sha': SHA}}),
+            call('actions/workflows/Plan-CICD.yml/dispatches', post={
+                'ref': 'main', 'inputs': {'target_env': TARGET, 'use_qaops': 'false', 'source_sha': SHA}}),
         ])
-        self.assertEqual(output.call_args_list, [call('branch', '2.10.X'), call('sha', SHA), call('run_id', 123)])
+        self.assertIn(call('run_id', 124), output.call_args_list)
 
     @patch.object(weekly, 'api')
-    def test_qaops_requires_the_legacy_pin_when_both_backends_run(self, api):
-        for event, target in (('schedule', 'MediaOps RT'), ('workflow_dispatch', TARGET)):
-            with self.subTest(event=event, target=target), patch.dict(os.environ, GITHUB_EVENT_NAME=event):
-                with self.assertRaisesRegex(ValueError, 'branch and full source SHA'):
-                    weekly.dispatch(target, 'qaops', '', '')
+    def test_neither_weekly_trigger_can_dispatch_rc_legacy(self, api):
+        for event in ('schedule', 'workflow_dispatch'):
+            with self.subTest(event=event), patch.dict(os.environ, GITHUB_EVENT_NAME=event):
+                with self.assertRaisesRegex(ValueError, 'Unexpected weekly case'):
+                    weekly.dispatch(RC, 'legacy', '2.0.X', SHA)
         api.assert_not_called()
 
+    @patch.object(weekly, 'api')
+    def test_no_case_can_dispatch_without_the_target_pin(self, api):
+        for target, backend in ((TARGET, 'qaops'), (TARGET, 'legacy'), (RC, 'qaops')):
+            with self.subTest(target=target, backend=backend):
+                with self.assertRaisesRegex(ValueError, 'branch and full source SHA'):
+                    weekly.dispatch(target, backend, '', '')
+        api.assert_not_called()
+
+    @patch.dict(os.environ, {'TARGET_ENV': RC}, clear=True)
+    @patch.object(weekly, 'output')
     @patch.object(weekly, 'api', side_effect=[[], {'name': 'main', 'commit': {'sha': SHA}}])
-    def test_no_rc_does_not_prevent_resolving_rt(self, api):
+    def test_no_rc_does_not_prevent_pinning_rt_before_dispatch(self, api, output):
         with self.assertRaisesRegex(ValueError, 'No numeric'):
-            weekly.target_source(TARGET)
-        self.assertEqual(weekly.target_source('MediaOps RT'), ('main', SHA))
+            weekly.main('source')
+        output.assert_not_called()
+        os.environ['TARGET_ENV'] = TARGET
+        self.assertEqual(weekly.main('source'), 0)
+        self.assertEqual(output.call_args_list, [call('branch', 'main'), call('sha', SHA)])
 
     @patch.object(weekly, 'output')
     @patch.object(weekly, 'api', return_value=None)
     def test_dispatch_without_run_id_is_not_replayed(self, api, output):
         with self.assertRaisesRegex(RuntimeError, 'no workflow run ID'):
-            weekly.dispatch(TARGET, 'qaops', '2.0.X', SHA)
+            weekly.dispatch(RC, 'qaops', '2.0.X', SHA)
         api.assert_called_once()
         self.assertNotIn(call('run_id', None), output.call_args_list)
 
@@ -101,11 +149,11 @@ class RegressionResultTests(unittest.TestCase):
     def test_green_child_requires_matching_source_backend_target_and_executed_gate(self):
         record = gate('qaops', 'success')
         jobs = [job('QAOps Integration Tests', 'success')]
-        self.assertEqual(weekly.classify('success', record, jobs, TARGET, 'qaops', SHA)[0], 'passed')
-        for change in ({'sha': 'b' * 40}, {'target': 'MediaOps RT'}, {'backend': 'legacy'},
+        self.assertEqual(weekly.classify('success', record, jobs, TARGET, 'qaops', SHA), 'passed')
+        for change in ({'sha': 'b' * 40}, {'target': RC}, {'backend': 'legacy'},
                        {'gate': 'skipped'}, {'qaops': 'skipped'}, {'legacy': 'success'}):
             with self.subTest(change=change):
-                self.assertEqual(weekly.classify('success', record | change, jobs, TARGET, 'qaops', SHA)[0], 'incomplete')
+                self.assertEqual(weekly.classify('success', record | change, jobs, TARGET, 'qaops', SHA), 'incomplete')
 
     def test_pinned_qaops_cli_distinguishes_test_execution_from_setup_and_timeouts(self):
         execution = 'pipeline_ExecuteMediaOpsPlanIntegrationTests - Ok [QAOPS_RESULT_ID=123]'
@@ -130,35 +178,38 @@ class RegressionResultTests(unittest.TestCase):
     def test_qaops_retries_only_a_confirmed_terminal_test_failure(self):
         record = gate('qaops', 'failure')
         jobs = [job('QAOps Integration Tests', 'failure')]
-        self.assertEqual(weekly.classify('failure', record, jobs, TARGET, 'qaops', SHA), ('incomplete', False))
+        self.assertEqual(weekly.classify('failure', record, jobs, TARGET, 'qaops', SHA), 'incomplete')
         record['qaops_test_failure'] = True
-        self.assertEqual(weekly.classify('failure', record, jobs, TARGET, 'qaops', SHA), ('failed', True))
-        self.assertEqual(weekly.classify('cancelled', record, jobs, TARGET, 'qaops', SHA), ('incomplete', False))
+        self.assertEqual(weekly.classify('failure', record, jobs, TARGET, 'qaops', SHA), 'failed')
+        self.assertEqual(weekly.classify('cancelled', record, jobs, TARGET, 'qaops', SHA), 'incomplete')
 
     def test_failed_legacy_suite_requires_deployment_and_trx_evidence(self):
-        deploy = job('Legacy Integration Tests / Deploy to MediaOps RC', 'success')
+        deploy = job(f'Legacy Integration Tests / Deploy to {TARGET}', 'success')
         suite = job('Legacy Integration Tests / Integration Test', 'failure',
                     ('Run Integration Tests', 'failure'), ('Confirm failed regression tests in TRX', 'success'))
         jobs = [job('QAOps Integration Tests', 'skipped'), deploy, suite]
         record = gate('legacy', 'failure')
-        self.assertEqual(weekly.classify('failure', record, jobs, TARGET, 'legacy', SHA), ('failed', True))
+        self.assertEqual(weekly.classify('failure', record, jobs, TARGET, 'legacy', SHA), 'failed')
+        self.assertEqual(weekly.classify('failure', record, jobs + [job('Unit Tests', 'timed_out')],
+                                         TARGET, 'legacy', SHA), 'incomplete')
+        self.assertEqual(weekly.classify('failure', record, [deploy, suite], TARGET, 'legacy', SHA), 'incomplete')
         suite['steps'][-1]['conclusion'] = 'failure'  # Test host failed without recording a failed test.
-        self.assertEqual(weekly.classify('failure', record, jobs, TARGET, 'legacy', SHA), ('incomplete', True))
+        self.assertEqual(weekly.classify('failure', record, jobs, TARGET, 'legacy', SHA), 'incomplete')
         deploy['conclusion'] = 'failure'  # Remote deployment was not confirmed.
-        self.assertEqual(weekly.classify('failure', record, jobs, TARGET, 'legacy', SHA), ('incomplete', False))
+        self.assertEqual(weekly.classify('failure', record, jobs, TARGET, 'legacy', SHA), 'incomplete')
 
-    def test_failed_prerequisite_can_release_the_target_without_retry(self):
+    def test_failed_prerequisite_does_not_retry_the_regression(self):
         jobs = [job('QAOps Integration Tests', 'skipped'), job('Legacy Integration Tests', 'skipped')]
-        self.assertEqual(weekly.classify('failure', {}, jobs, TARGET, 'legacy', SHA), ('incomplete', True))
+        self.assertEqual(weekly.classify('failure', {}, jobs, TARGET, 'legacy', SHA), 'incomplete')
 
-    def test_skipped_volatile_deployment_leaves_the_target_ready_but_a_failed_one_does_not(self):
-        for step_outcome, ready in (('skipped', True), ('failure', False)):
+    def test_skipped_or_failed_volatile_deployment_is_incomplete(self):
+        for step_outcome in ('skipped', 'failure'):
             with self.subTest(step_outcome=step_outcome):
-                deploy = job('Legacy Integration Tests / Deploy to MediaOps RC', 'failure',
+                deploy = job(f'Legacy Integration Tests / Deploy to {TARGET}', 'failure',
                              ('Volatile upload and deploy regression package', step_outcome))
                 jobs = [job('QAOps Integration Tests', 'skipped'), deploy]
                 self.assertEqual(weekly.classify('failure', gate('legacy', 'failure'), jobs, TARGET, 'legacy', SHA),
-                                 ('incomplete', ready))
+                                 'incomplete')
 
 
 @patch.dict(os.environ, REPO_ENV)
@@ -169,9 +220,9 @@ class RetryTests(unittest.TestCase):
     def test_full_rerun_of_only_this_child_waits_past_stale_attempt_one(self, api, record, sleep):
         first = {'status': 'completed', 'run_attempt': 1, 'conclusion': 'failure'}
         retry = {'status': 'completed', 'run_attempt': 2, 'conclusion': 'success'}
-        jobs = [job('Integration Tests', 'success', attempt=2), job('Legacy Integration Tests / Deploy to MediaOps RC', 'success', attempt=2)]
+        jobs = [job('Integration Tests', 'success', attempt=2), job(f'Legacy Integration Tests / Deploy to {TARGET}', 'success', attempt=2)]
         api.side_effect = [first, None, first, retry, [{'jobs': jobs}]]
-        self.assertEqual(weekly.observe(123, 2, TARGET, 'legacy', SHA), ('passed', True))
+        self.assertEqual(weekly.observe(123, 2, TARGET, 'legacy', SHA), 'passed')
         path = 'actions/runs/123'
         self.assertEqual(api.call_args_list, [call(path), call(path + '/rerun', post={}), call(path), call(path),
                                               call(path + '/attempts/2/jobs?per_page=100', paginate=True)])
@@ -182,23 +233,23 @@ class RetryTests(unittest.TestCase):
     @patch.object(weekly, 'api')
     def test_partial_rerun_cannot_pass_with_an_earlier_deployment(self, api, record):
         retry = {'status': 'completed', 'run_attempt': 2, 'conclusion': 'success'}
-        jobs = [job('Integration Tests', 'success', attempt=2), job('Legacy Integration Tests / Deploy to MediaOps RC', 'success', attempt=1)]
+        jobs = [job('Integration Tests', 'success', attempt=2), job(f'Legacy Integration Tests / Deploy to {TARGET}', 'success', attempt=1)]
         api.side_effect = [retry, retry, [{'jobs': jobs}]]
-        self.assertEqual(weekly.observe(123, 2, TARGET, 'legacy', SHA), ('incomplete', False))
+        self.assertEqual(weekly.observe(123, 2, TARGET, 'legacy', SHA), 'incomplete')
 
     @patch.object(weekly, 'gate_record', side_effect=RuntimeError('missing artifact'))
     @patch.object(weekly, 'api')
-    def test_missing_gate_evidence_keeps_weekly_red_without_blocking_an_idle_target(self, api, record):
+    def test_missing_gate_evidence_leaves_the_attempt_incomplete(self, api, record):
         jobs = [job('Integration Tests', 'failure'), job('QAOps Integration Tests', 'skipped'),
-                job('Legacy Integration Tests / Deploy to MediaOps RC', 'success')]
+                job(f'Legacy Integration Tests / Deploy to {TARGET}', 'success')]
         api.side_effect = [{'status': 'completed', 'run_attempt': 1, 'conclusion': 'failure'}, [{'jobs': jobs}]]
-        self.assertEqual(weekly.observe(123, 1, TARGET, 'legacy', SHA), ('incomplete', True))
+        self.assertEqual(weekly.observe(123, 1, TARGET, 'legacy', SHA), 'incomplete')
 
     @patch.object(weekly, 'api')
     def test_existing_retry_is_observed_without_a_third_attempt(self, api):
         retry = {'status': 'completed', 'run_attempt': 2, 'conclusion': 'timed_out'}
         api.side_effect = [retry, retry]
-        self.assertEqual(weekly.observe(123, 2, TARGET, 'qaops', SHA), ('incomplete', False))
+        self.assertEqual(weekly.observe(123, 2, TARGET, 'qaops', SHA), 'incomplete')
         self.assertEqual(api.call_args_list, [call('actions/runs/123'), call('actions/runs/123')])
 
     @patch.object(weekly, 'gate_record', return_value=gate('qaops', 'success'))
@@ -208,48 +259,57 @@ class RetryTests(unittest.TestCase):
         retry = {'status': 'completed', 'run_attempt': 2, 'conclusion': 'success'}
         jobs = [job('Integration Tests', 'success', attempt=2), job('QAOps Integration Tests', 'success', attempt=2)]
         api.side_effect = [first, RuntimeError('response lost'), retry, retry, [{'jobs': jobs}]]
-        self.assertEqual(weekly.observe(123, 2, TARGET, 'qaops', SHA), ('passed', True))
+        self.assertEqual(weekly.observe(123, 2, TARGET, 'qaops', SHA), 'passed')
         posts = [request for request in api.call_args_list if 'post' in request.kwargs]
         self.assertEqual(posts, [call('actions/runs/123/rerun', post={})])
 
-    def test_weekly_gate_reports_recovery_and_never_treats_missing_evidence_as_a_pass(self):
-        cases = passing_weekly_cases()
-        self.assertTrue(weekly.summarize(cases, io.StringIO()))
-        cases['rt_qaops']['outputs']['sha'] = 'b' * 40
-        self.assertFalse(weekly.summarize(cases, io.StringIO()))
-        cases['rt_qaops']['outputs']['sha'] = SHA
-        cases['rc_legacy']['outputs'].update(first='failed', second='passed')
-        report = io.StringIO()
-        self.assertTrue(weekly.summarize(cases, report))
-        self.assertIn('passed on retry', report.getvalue())
-        self.assertIn('/actions/runs/3/attempts/2', report.getvalue())
-        self.assertEqual(report.getvalue().count('/attempts/'), 5)
-        for second in ('failed', 'incomplete', ''):
-            cases['rc_legacy']['outputs']['second'] = second
-            self.assertFalse(weekly.summarize(cases, io.StringIO()))
-        cases['rc_legacy'] = {'result': 'skipped'}
-        self.assertFalse(weekly.summarize(cases, io.StringIO()))
-        cases['rc_legacy'] = {'result': 'failure'}
-        cases['rc_qaops'] = {'result': 'skipped'}
-        self.assertFalse(weekly.summarize(cases, io.StringIO()))
 
-    @patch.dict(os.environ, GITHUB_EVENT_NAME='schedule')
-    def test_scheduled_gate_exempts_only_the_skipped_rc_legacy_case(self):
-        cases = passing_weekly_cases()
-        self.assertFalse(weekly.summarize(cases, io.StringIO()))  # RC legacy unexpectedly ran.
-        cases['rc_legacy'] = {'result': 'skipped'}
-        report = io.StringIO()
-        self.assertTrue(weekly.summarize(cases, report))
-        self.assertIn('| MediaOps RC | legacy | - | - | not scheduled |', report.getvalue())
-        self.assertEqual(report.getvalue().count('/attempts/1'), 3)
-        for name in ('rt_legacy', 'rt_qaops', 'rc_qaops'):
+@patch.dict(os.environ, REPO_ENV)
+class SummaryTests(unittest.TestCase):
+    def test_each_case_needs_a_confirmed_retry_at_its_pinned_sha_to_recover(self):
+        for name in ('rt_qaops', 'rt_legacy', 'rc_qaops'):
             with self.subTest(case=name):
-                self.assertFalse(weekly.summarize(cases | {name: {'result': 'skipped'}}, io.StringIO()))
+                cases = passing_weekly_cases()
+                outputs = cases[name]['outputs']
+                outputs.update(first='failed', second='passed')
+                report = io.StringIO()
+                self.assertTrue(weekly.summarize(cases, report))
+                self.assertIn('passed on retry', report.getvalue())
+                self.assertIn(f"/actions/runs/{outputs['run_id']}/attempts/2", report.getvalue())
+                self.assertEqual(report.getvalue().count('/attempts/'), 4)
+                for second in ('failed', 'incomplete', ''):
+                    outputs['second'] = second
+                    self.assertFalse(weekly.summarize(cases, io.StringIO()))
+                outputs.update(second='passed', sha='b' * 40)
+                self.assertFalse(weekly.summarize(cases, io.StringIO()))
 
-        qaops = cases['rc_qaops']['outputs']
-        qaops.update(first='failed', second='failed')
+    def test_both_weekly_triggers_require_three_cases_and_two_successful_pins(self):
+        cases = passing_weekly_cases()
+        for event in ('schedule', 'workflow_dispatch'):
+            with self.subTest(event=event), patch.dict(os.environ, GITHUB_EVENT_NAME=event):
+                report = io.StringIO()
+                self.assertTrue(weekly.summarize(cases, report))
+                self.assertIn('| MediaOps RC | legacy | - | - | not scheduled |', report.getvalue())
+                self.assertEqual(report.getvalue().count('/attempts/1'), 3)
+                self.assertFalse(weekly.summarize(cases | {'rc_legacy': cases['rt_legacy']}, io.StringIO()))
+        for name, case in cases.items():
+            with self.subTest(job=name):
+                self.assertFalse(weekly.summarize(cases | {name: case | {'result': 'skipped'}}, io.StringIO()))
+        cases['rc_source']['outputs']['sha'] = 'b' * 40
         self.assertFalse(weekly.summarize(cases, io.StringIO()))
-        qaops['second'] = 'passed'
-        self.assertTrue(weekly.summarize(cases, io.StringIO()))
-        del qaops['sha']
-        self.assertFalse(weekly.summarize(cases, io.StringIO()))
+
+    def test_passing_rt_legacy_does_not_hide_failed_or_unconfirmed_qaops(self):
+        cases = passing_weekly_cases()
+        qaops = cases['rt_qaops']['outputs']
+        for case, verdict in (({'result': 'success', 'outputs': dict(qaops, first='failed', second='failed')}, 'failed'),
+                              ({'result': 'success', 'outputs': dict(qaops, first='incomplete')}, 'incomplete'),
+                              ({'result': 'failure'}, 'incomplete')):
+            with self.subTest(case=case):
+                report = io.StringIO()
+                self.assertFalse(weekly.summarize(cases | {'rt_qaops': case}, report))
+                rows = [line for line in report.getvalue().splitlines() if line.startswith('| MediaOps RT |')]
+                self.assertEqual(len(rows), 2)
+                self.assertIn('| qaops |', rows[0])
+                self.assertTrue(rows[0].endswith(f'| {verdict} |'))
+                self.assertIn('| legacy |', rows[1])
+                self.assertTrue(rows[1].endswith('| passed |'))

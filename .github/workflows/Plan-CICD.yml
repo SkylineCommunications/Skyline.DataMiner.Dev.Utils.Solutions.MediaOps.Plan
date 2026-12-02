@@ -60,6 +60,9 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      - name: Install workflow test dependency
+        run: python -m pip install PyYAML==6.0.3
+
       - name: Test weekly regression orchestration
         working-directory: .github/scripts
         run: python -m unittest -v test_weekly_regression

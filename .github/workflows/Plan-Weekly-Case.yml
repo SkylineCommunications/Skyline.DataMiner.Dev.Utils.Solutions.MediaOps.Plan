@@ -10,8 +10,10 @@ on:
         required: true
         type: string
       branch:
+        required: true
         type: string
       sha:
+        required: true
         type: string
     outputs:
       branch:
@@ -24,10 +26,6 @@ on:
         value: ${{ jobs.first.outputs.outcome }}
       second:
         value: ${{ jobs.retry.outputs.outcome }}
-      target_ready:
-        value: >-
-          ${{ (jobs.first.outputs.outcome == 'failed' && jobs.retry.outputs.ready == 'true') ||
-              (jobs.first.outputs.outcome != 'failed' && jobs.first.outputs.ready == 'true') }}
 
 env:
   TARGET_ENV: ${{ inputs.target }}
@@ -65,7 +63,6 @@ jobs:
       contents: read
     outputs:
       outcome: ${{ steps.watch.outputs.outcome }}
-      ready: ${{ steps.watch.outputs.ready }}
     steps:
       - *checkout_scripts
       - id: watch
@@ -82,7 +79,6 @@ jobs:
     timeout-minutes: 360
     outputs:
       outcome: ${{ steps.watch.outputs.outcome }}
-      ready: ${{ steps.watch.outputs.ready }}
     steps:
       - *checkout_scripts
       - id: watch

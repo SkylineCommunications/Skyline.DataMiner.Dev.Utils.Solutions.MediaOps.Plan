@@ -39,7 +39,7 @@ External resources:
 
 ### Triggers and job order
 
-[Plan CICD](.github/workflows/Plan-CICD.yml) starts with **Validate NuGets** and **Validate Tag Matches Branch**. Afterwards, **Unit Tests** runs the weekly orchestration tests and the simulated MSTest suite in `MediaOps Plan.UnitTests.slnf` on Windows. You can run the orchestration tests locally with `python -m unittest discover -s .github/scripts`.
+[Plan CICD](.github/workflows/Plan-CICD.yml) starts with **Validate NuGets** and **Validate Tag Matches Branch**. Afterwards, **Unit Tests** runs the weekly orchestration tests and the simulated MSTest suite in `MediaOps Plan.UnitTests.slnf` on Windows. To run the orchestration tests locally, install the workflow parser with `python -m pip install PyYAML==6.0.3`, then run `python -m unittest discover -s .github/scripts` from the repository root.
 
 | Trigger | Live regression | Skyline CICD and NuGet publishing |
 | --- | --- | --- |
@@ -48,8 +48,7 @@ External resources:
 | Current-head PR approval targeting a `*.*.X` branch[^approval] | `MediaOps RC` | None |
 | Other current-head approvals | None | None |
 | Manual **Plan CICD** run | The `target_env` input | None |
-| Sunday at 01:00 UTC (**Plan Weekly**) | `MediaOps RT`: legacy then QAOps; `MediaOps RC`: QAOps only | None |
-| Manual **Plan Weekly** run | Legacy then QAOps on both `MediaOps RT` and `MediaOps RC` | None |
+| Sunday at 01:00 UTC or manual **Plan Weekly** run | `MediaOps RT`: QAOps then legacy; `MediaOps RC`: QAOps only | None |
 | Push to `main` or `*.*.X`, including a merge | None | Skyline CICD build only |
 | Push of a prerelease tag containing `-alpha` | None | Skyline CICD, followed by GitHub Packages publish |
 | Push of another prerelease tag | `MediaOps RC` | Skyline CICD builds and publishes to GitHub Packages after regression passes |
@@ -59,9 +58,11 @@ External resources:
 
 [^stable-tag]: The tagged commit must be contained in the matching `<major>.<minor>.X` branch. It can be the branch head or an earlier commit on that branch.
 
-[Plan Weekly](.github/workflows/Plan-Weekly.yml) runs on Sunday from the default branch (`main`). Once the workflow is on `main`, you can also start it from **Actions > Plan Weekly > Run workflow**. RT and RC progress independently and pin one commit per target: `main` for RT and the highest numeric `<major>.<minor>.X` branch for RC. Where both backends run, QAOps uses the commit selected by legacy once the target is ready, even if legacy tests failed. On scheduled runs, RC QAOps selects the commit directly. A missing RC branch affects RC only. Both target branches need the **Plan CICD** dispatch inputs `use_qaops` and `source_sha` and the corresponding regression workflow and scripts.
+[Plan Weekly](.github/workflows/Plan-Weekly.yml) runs on Sunday from the default branch (`main`). You can also start it from **Actions > Plan Weekly > Run workflow**. For either trigger, RT and RC independently pin a commit before starting QAOps: `main` for RT and the highest numeric `<major>.<minor>.X` branch for RC. A missing RC branch affects RC only. Both branches need the **Plan CICD** dispatch inputs `use_qaops` and `source_sha` and the corresponding regression workflow and scripts.
 
-Plan Weekly waits for the exact runs it dispatches. Its summary links each attempt and reports **passed**, **passed on retry**, **failed**, or **incomplete**. A confirmed test failure retries only that target and backend, once, at the same commit and package version. Legacy redeploys before retesting. Prerequisite failures, cancellations, and missing results do not trigger a retry. If a deployment or remote run is unconfirmed, check the target before submitting more work. The Sunday summary marks RC legacy **not scheduled** and requires the other three cases to pass. A manual run requires all four.
+On RT, legacy runs at the pinned SHA after the QAOps case ends, including any retry. A rejected QAOps dispatch, a failed test, or a timeout still allows RT legacy to run. Canceling Plan Weekly stops further dispatches. To run legacy on RC, start **Plan CICD** directly with `target_env: MediaOps RC` and `use_qaops: false`.
+
+The weekly summary links each child attempt and reports **passed**, **passed on retry**, **failed**, or **incomplete**. A confirmed test failure retries only that target and backend, once, at the same commit and package version. Legacy redeploys before retesting. Prerequisite failures, canceled children, and unconfirmed results do not trigger a retry. Both weekly triggers require all three cases to pass and mark RC legacy **not scheduled**.
 
 The [Internal DataMiner CICD NuGet Solution workflow](.github/workflows/private-dataminer-cicd-internalnugetsolution.yml) runs separately for branch pushes, PRs, and manual runs.
 
@@ -82,7 +83,7 @@ On runs that [require live regression](#triggers-and-job-order), the repository 
 - `true`: **QAOps Integration Tests** (`qaops_integration_tests`).
 - `false`: **Legacy Integration Tests** (`legacy_integration_tests`), using [Plan Regression](./.github/workflows/Plan-Regression.yml).
 
-The effective value must be exactly `true` or `false`. A missing or invalid value fails the integration gate without starting either backend. Unit/build-only runs are unaffected. There is no automatic fallback if the selected backend fails. Both backends use the automatic `GITHUB_TOKEN` to read GitHub Packages and recheck PR approval.
+The effective value must be exactly `true` or `false`. A missing or invalid value fails the integration gate without starting either backend. Unit/build-only runs are unaffected. A Plan CICD run does not switch backends if the selected backend fails. Both backends use the automatic `GITHUB_TOKEN` to read GitHub Packages and recheck PR approval.
 
 By default, Plan CICD tests the event commit. For a pinned dispatch, `source_sha` must be a full commit SHA in the dispatched branch's history, with the same `Plan-CICD.yml` and `Plan-Regression.yml` contents as the dispatch commit.
 
