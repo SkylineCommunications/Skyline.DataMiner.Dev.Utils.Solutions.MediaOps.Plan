@@ -9,9 +9,9 @@
 	public class JobResourceNotAvailableError : JobResourceError
 	{
 		/// <summary>
-		/// Gets the IDs of the jobs that already use the resource during the requested time range.
+		/// Gets the IDs of identified jobs that conflict with the resource usage during the requested time range.
 		/// Bookings of the resource that do not belong to a job are not included.
-		/// The collection is empty when the conflicting bookings could not be identified.
+		/// The collection may be incomplete or empty when conflicting bookings cannot be identified.
 		/// </summary>
 		public IReadOnlyCollection<Guid> ConflictingJobIds { get; internal set; } = new List<Guid>();
 	}
