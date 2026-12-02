@@ -10,11 +10,11 @@ Add the NuGet package to your solution:
 dotnet add package Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan
 ```
 
-Depending on your project type, one of the following additional packages is also required:
+If you already have an `IConnection`, the core package is sufficient. To call `GetMediaOpsPlanApi()` directly on a runtime context, add the matching adapter:
 
-- Automation scripts: `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Automation`
-- Protocols: `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Protocol`
-- GQI Ad-hoc data sources and custom operators: `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.GQI`
+- Automation scripts: [Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Automation](DevPack.Automation/README.md)
+- Connector QActions: [Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Protocol](DevPack.Protocol/README.md)
+- GQI ad hoc data sources and custom operators: [Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.GQI](DevPack.GQI/README.md)
 
 > [!NOTE]
 > This library targets `.NET Framework 4.8`.
@@ -35,70 +35,106 @@ External resources:
 
 - [DataMiner Docs](https://docs.dataminer.services/) - Official DataMiner documentation
 
+## CI/CD pipeline
+
+### Triggers and job order
+
+[Plan CICD](.github/workflows/Plan-CICD.yml) starts with **Validate NuGets** and **Validate Tag Matches Branch**. Afterwards, **Unit Tests** runs the weekly orchestration tests and the simulated MSTest suite in `MediaOps Plan.UnitTests.slnf` on Windows. You can run the orchestration tests locally with `python -m unittest discover -s .github/scripts`.
+
+| Trigger | Live regression | Skyline CICD and NuGet publishing |
+| --- | --- | --- |
+| PR targeting any branch | None | None |
+| Current-head PR approval targeting `main`[^approval] | `MediaOps RT` | None |
+| Current-head PR approval targeting a `*.*.X` branch[^approval] | `MediaOps RC` | None |
+| Other current-head approvals | None | None |
+| Manual **Plan CICD** run | The `target_env` input | None |
+| Sunday at 01:00 UTC (**Plan Weekly**) | `MediaOps RT`: legacy then QAOps; `MediaOps RC`: QAOps only | None |
+| Manual **Plan Weekly** run | Legacy then QAOps on both `MediaOps RT` and `MediaOps RC` | None |
+| Push to `main` or `*.*.X`, including a merge | None | Skyline CICD build only |
+| Push of a prerelease tag containing `-alpha` | None | Skyline CICD, followed by GitHub Packages publish |
+| Push of another prerelease tag | `MediaOps RC` | Skyline CICD builds and publishes to GitHub Packages after regression passes |
+| Push of a stable release tag[^stable-tag] | `MediaOps RC` | Skyline CICD builds and publishes to nuget.org after regression passes |
+
+[^approval]: Regression requires a non-draft PR from this repository and an approval for its current head commit. The selected backend rechecks the head, target branch, and approval before submitting or deploying the package.
+
+[^stable-tag]: The tagged commit must be contained in the matching `<major>.<minor>.X` branch. It can be the branch head or an earlier commit on that branch.
+
+[Plan Weekly](.github/workflows/Plan-Weekly.yml) runs on Sunday from the default branch (`main`). Once the workflow is on `main`, you can also start it from **Actions > Plan Weekly > Run workflow**. RT and RC progress independently and pin one commit per target: `main` for RT and the highest numeric `<major>.<minor>.X` branch for RC. Where both backends run, QAOps uses the commit selected by legacy once the target is ready, even if legacy tests failed. On scheduled runs, RC QAOps selects the commit directly. A missing RC branch affects RC only. Both target branches need the **Plan CICD** dispatch inputs `use_qaops` and `source_sha` and the corresponding regression workflow and scripts.
+
+Plan Weekly waits for the exact runs it dispatches. Its summary links each attempt and reports **passed**, **passed on retry**, **failed**, or **incomplete**. A confirmed test failure retries only that target and backend, once, at the same commit and package version. Legacy redeploys before retesting. Prerequisite failures, cancellations, and missing results do not trigger a retry. If a deployment or remote run is unconfirmed, check the target before submitting more work. The Sunday summary marks RC legacy **not scheduled** and requires the other three cases to pass. A manual run requires all four.
+
+The [Internal DataMiner CICD NuGet Solution workflow](.github/workflows/private-dataminer-cicd-internalnugetsolution.yml) runs separately for branch pushes, PRs, and manual runs.
+
 ## Regression testing
 
-Tests use C# and MSTest. The same test assembly supports in-memory simulation for unit tests and a real DataMiner System for integration tests. Simulation is the default.
-
-Testing uses the following projects:
+The repository has one runnable C# MSTest suite. CI runs it in simulation for unit tests and against a real DataMiner System with MediaOps Plan deployed for integration tests.
 
 | Project | Purpose |
 | --- | --- |
-| [DevPack.Tests](./DevPack.Tests) | API and regression tests for properties, resources and resource pools, jobs, workflows, recurring jobs, relationships, querying, and orchestration. |
-| [DevPack.UnitTesting](./DevPack.UnitTesting) | In-memory DataMiner simulation and test helpers. This is a support library, not a separate test suite. |
-| [QAOpsPackage](./QAOpsPackage/README.md) | Builds the `.dmtest` containing the test assembly, source-built libraries, runtime dependencies, and QAOps pipeline scripts. |
+| [DevPack.Tests](./DevPack.Tests) | API and integration tests for properties, resources and resource pools, jobs, workflows, recurring jobs, relationships, querying, and orchestration. |
+| [DevPack.UnitTesting](./DevPack.UnitTesting) | Support library used by `DevPack.Tests` for the in-memory DataMiner connection, stores, and test helpers. It is not a second test suite. |
+| [QAOpsPackage](./QAOpsPackage/README.md) | Packages the suite for QAOps or builds the installer used by the legacy workflow. |
 
 ### CI execution
 
-The [Plan CICD](./.github/workflows/Plan-CICD.yml) workflow runs validation and the simulated suite before triggering QAOps integration testing for:
+On runs that [require live regression](#triggers-and-job-order), the repository variable **`USE_QAOPS`** selects the integration backend by default. A **Plan CICD** dispatch can override it for that run through `use_qaops`; the default, `repository`, uses the variable. Plan Weekly sets the backend explicitly for each dispatch:
 
-- Approval of the current head commit of a non-draft PR from this repository targeting `main` or an RC branch matching `*.*.X`.
-- Manual workflow runs.
-- Pushes of release tags that do not contain `-alpha`.
+- `true`: **QAOps Integration Tests** (`qaops_integration_tests`).
+- `false`: **Legacy Integration Tests** (`legacy_integration_tests`), using [Plan Regression](./.github/workflows/Plan-Regression.yml).
 
-Pushes and merges to `main` or RC branches run validation and simulated tests but do not automatically trigger QAOps testing.
+The effective value must be exactly `true` or `false`. A missing or invalid value fails the integration gate without starting either backend. Unit/build-only runs are unaffected. There is no automatic fallback if the selected backend fails. Both backends use the automatic `GITHUB_TOKEN` to read GitHub Packages and recheck PR approval.
 
-| Case | Validate | Unit Tests | QAOps Integration Tests | Skyline CICD |
-| --- | --- | --- | --- | --- |
-| Open or update PR | Yes | Yes | No | No |
-| Current-head approval to main | Yes | Yes | Yes | No |
-| Current-head approval to RC (`*.*.X`) | Yes | Yes | Yes | No |
-| Current-head approval to other branches | Yes | Yes | No | No |
-| Manual run | Yes | Yes | Yes | No |
-| Push or merge to main or RC | Yes | Yes | No | Yes |
-| Tag containing `-alpha` | Yes | Yes | No | Yes |
-| Other prerelease tag | Yes | Yes | Yes | Yes |
-| Stable release tag | Yes | Yes | Yes | Yes |
-
-Each stage requires the applicable preceding checks to pass. Stable release tags must be contained in the matching `<major>.<minor>.X` branch. NuGet publication runs only on tag pushes. Tags containing `-alpha` skip the QAOps publishing gate; all other release tags require QAOps to pass. Prerelease packages go to GitHub Packages; stable packages go to nuget.org.
-
-The **Unit Tests** job builds [MediaOps Plan.UnitTests.slnf](./MediaOps%20Plan.UnitTests.slnf) with MSBuild and runs the complete test assembly with VSTest and `MEDIAOPS_PLAN_USE_REAL_DMA=false`. Test output is harvested into the runner's temporary directory to avoid Windows path-length limits.
-
-The **Integration Tests** job (`integration_tests`):
-
-1. Builds [QAOpsPackage](./QAOpsPackage/README.md) from the selected commit with a tag-derived or run-specific package version.
-2. Revalidates the current-head approval and target branch immediately before submitting an approval-triggered run.
-3. Submits the exact built `.dmtest` with `dataminer-qaops test-run-and-wait` to the configured QAOps target.
-4. Waits for QAOps to execute the harvested MSTest suite against the real DataMiner System.
-5. Propagates the QAOps exit status to CI and uploads the results JSON as the `qaops-results` artifact when available.
-
-`PerformPackageInstallation` is `true`. Before tests start, QAOps installs Standard Data Model Registration, Categories, and the full Catalog-selected MediaOps Plan solution, which supplies the People & Organizations schema. The DevPack under test then reconciles the four Plan-owned modules and the test package seeds only missing fixtures. See the [QAOps setup order](QAOpsPackage/README.md#execution-and-package-contents) for the intentional overlap and `2.0.X` compatibility requirements.
-
-By default, CI and local execution use eight method-level MSTest workers. QAOps runs targeting the same GitHub environment are queued to prevent overlapping test execution.
+By default, Plan CICD tests the event commit. For a pinned dispatch, `source_sha` must be a full commit SHA in the dispatched branch's history, with the same `Plan-CICD.yml` and `Plan-Regression.yml` contents as the dispatch commit.
 
 ### QAOps configuration
 
-Select a QAOps target running DataMiner 10.6.11 or later. Configure it through GitHub variables and secrets. The selected GitHub environment can override repository or organization values.
+Configure the **QAOps Integration Tests** job as follows:
 
 | Configuration | Name | Purpose |
 | --- | --- | --- |
-| Variable | `QAOPS_CONFIGURATION_ID` | Selects the QAOps target. |
-| Variable | `QAOPS_TEST_SUITE_ID` | Selects the QAOps test suite. |
-| Secret | `QAOPS_TOKEN` | Authorizes the QAOps run. |
-| Secret | `SKYLINE__SDK__DATAMINERTOKEN` | Allows the SDK to download the Catalog prerequisites during the `.dmtest` build. |
+| Environment variable | `QAOPS_CONFIGURATION_ID` | Selects the QAOps target. |
+| Environment variable | `QAOPS_TEST_SUITE_ID` | Selects the QAOps test suite. |
+| Environment secret | `QAOPS_TOKEN` | Authorizes the QAOps run. |
+| Repository/organization secret | `SKYLINE__SDK__DATAMINERTOKEN` | Downloads Catalog dependencies while building the package. |
 
-`GITHUB_TOKEN` supplies access to the GitHub NuGet feed. The QAOps job uses a Windows runner and .NET 10.
+The QAOps job uses a Windows runner and .NET 10. Tests on the target get their DataMiner credentials from the [QAOps Bridge](./QAOpsPackage/README.md#what-this-package-tests).
 
-Eligible PR approvals targeting `main` use `MediaOps RT`. Eligible approvals targeting RC branches (`*.*.X`) and pushes of release tags that do not contain `-alpha` use `MediaOps RC`. Manual runs use the selected `target_env`, which defaults to `MediaOps RT`. Integration runs are serialized per GitHub environment, so RC approvals and tag-triggered QAOps runs share the same queue.
+### Legacy configuration
+
+Configure the deploy and test jobs in **Plan Regression** as follows:
+
+| Configuration | Name | Purpose |
+| --- | --- | --- |
+| Environment secret | `DATAMINER_TOKEN` | Deploy job: private volatile upload and deployment. The key must target the same System as `DATAMINER_HOST`. |
+| Environment secrets | `DATAMINER_USERNAME`, `DATAMINER_PASSWORD` | Test job: DataMiner test authentication. |
+| Environment variable | `DATAMINER_HOST` | Test job: SLNet host reachable from the Windows runner. |
+| Environment variable (optional) | `DATAMINER_DOMAIN` | Test job: authentication domain. Defaults to empty. |
+| Repository/organization secret | `SKYLINE__SDK__DATAMINERTOKEN` | Deploy job: Catalog dependency downloads during the package build. |
+
+The test job sets `CRED_PREFIX=DATAMINER` and `MEDIAOPS_PLAN_USE_REAL_DMA=true`. It sets `MEDIAOPS_PLAN_LEGACY_RC_RUN=true` only for `MediaOps RC`.
+
+### Test results
+
+The **Integration Tests** job summary identifies the backend, target environment, source SHA, package version, and both backend outcomes. The selected backend must succeed; the other is skipped.
+
+- **QAOps:** [View QAOps results](https://qaops-skyline.on.dataminer.services/app/8f36715b-d50d-4463-9d2d-c38170929ee4/Configurations) for `QAOPS_CONFIGURATION_ID`, or download the `qaops-results-<attempt>` JSON artifact.
+- **Legacy:** inspect the **Legacy Integration Tests** job logs or download the `legacy-results-<attempt>` TRX artifact.
+
+Each attempt retains its results for 14 days when available. On pinned dispatches, **Integration Tests** also publishes `weekly-result-<attempt>`. Plan Weekly uses it to verify the target, backend, tested SHA, and outcome.
+
+Plan Weekly retries a QAOps run with `TESTSFAILED` only if an MSTest case failed and the runner [reported successful completion](QAOpsPackage/README.md#ci-execution). A missing, failed, or conflicting runner result leaves the attempt **incomplete**. For legacy, a retry requires a successful deployment on that attempt and a failed test recorded in the TRX.
+
+`ElementResourceImport`, `FunctionResourceWithElementLinkImport`, and `HappyPathCrud_ElementLink` report **Inconclusive** when the `Generic Camera` connector is absent on QAOps or in a legacy `MediaOps RC` run. A missing connector fails these tests on legacy `MediaOps RT` and other legacy targets. If the connector is present, the tests run normally.
+
+Local results are stored at the repository root unless `-ResultsRoot` overrides it:
+
+```text
+TestResults\<yyyyMMdd-HHmmss-fff>-<pid>[-<name>]\
+```
+
+Completed sessions contain `run.json`, a copy of the runsettings file (`test.runsettings`), `iterations.csv`, `test-results.csv`, `summary.csv`, and `class-summary.csv`. A build also produces `build.log`. Each `iteration-0001`-style subfolder contains `console.log` and `results.trx`; `-Diagnostics` adds `vstest.log`.
+
+Summary durations are summed or averaged test durations, not parallel wall-clock time. Use `run.json` and `iterations.csv` for elapsed session and iteration times.
 
 ## Local test setup
 
@@ -168,28 +204,14 @@ The [test runner](./DevPack.Tests/Run-Tests.ps1) supports:
 
 `-Hours` and `-Until` are mutually exclusive. A time limit repeats tests until the deadline unless an explicit `-Executions` limit is reached first. An active iteration finishes normally when the time limit is reached.
 
-The runner builds once unless `-NoBuild` is supplied. Test failures are recorded without stopping subsequent iterations; the final exit code is nonzero if any iteration fails.
-
-## Test results
-
-[View QAOps results](https://qaops-skyline.on.dataminer.services/app/8f36715b-d50d-4463-9d2d-c38170929ee4/Configurations) for the configuration selected by `QAOPS_CONFIGURATION_ID`. CI also uploads the `qaops-results` JSON artifact when available, with a retention period of 14 days.
-
-Local results are stored at the repository root unless `-ResultsRoot` overrides it:
-
-```text
-TestResults\<yyyyMMdd-HHmmss-fff>-<pid>[-<name>]\
-```
-
-Completed sessions contain `run.json`, a copy of the runsettings file, `iterations.csv`, `test-results.csv`, `summary.csv`, and `class-summary.csv`. A build also produces `build.log`. Each `iteration-0001`-style subfolder contains `console.log` and `results.trx`; `-Diagnostics` adds `vstest.log`.
-
-Summary durations are summed or averaged test durations, not parallel wall-clock time. Use `run.json` and `iterations.csv` for elapsed session and iteration times.
+The runner builds once unless `-NoBuild` is supplied. Test failures are recorded without stopping subsequent iterations; the final exit code is nonzero if any iteration fails. See [Test results](#test-results) for the session files.
 
 ## Adding or maintaining tests
 
 Use the [QAOps package reference](./QAOpsPackage/README.md) for package contents, CI execution, and cleanup expectations.
 
 - Reuse existing test classes and the shared [test context](./DevPack.Tests/RegressionTests/TestContextManager.cs) and [object creator](./DevPack.Tests/RegressionTests/TestObjectCreator.cs).
-- Keep test data isolated because eight method-level workers can run concurrently.
+- Keep test data isolated: the suite defaults to eight method-level workers, and legacy CI uses two.
 - Dispose the object creator through the existing cleanup patterns so tracked objects are removed. Cleanup is best-effort: failed delete or deprecate operations can leave test data behind.
-- Cover behavior in simulation where supported, and use QAOps for validation that requires a real DataMiner Agent.
+- Cover behavior in simulation where supported. Use the selected integration backend to validate behavior that requires a real DataMiner Agent.
 - When adding or removing tests, verify discovery in the QAOps package.

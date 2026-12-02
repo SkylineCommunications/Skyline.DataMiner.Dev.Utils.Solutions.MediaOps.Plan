@@ -1,0 +1,92 @@
+name: Weekly regression case
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
+      backend:
+        required: true
+        type: string
+      branch:
+        type: string
+      sha:
+        type: string
+    outputs:
+      branch:
+        value: ${{ jobs.dispatch.outputs.branch }}
+      sha:
+        value: ${{ jobs.dispatch.outputs.sha }}
+      run_id:
+        value: ${{ jobs.dispatch.outputs.run_id }}
+      first:
+        value: ${{ jobs.first.outputs.outcome }}
+      second:
+        value: ${{ jobs.retry.outputs.outcome }}
+      target_ready:
+        value: >-
+          ${{ (jobs.first.outputs.outcome == 'failed' && jobs.retry.outputs.ready == 'true') ||
+              (jobs.first.outputs.outcome != 'failed' && jobs.first.outputs.ready == 'true') }}
+
+env:
+  TARGET_ENV: ${{ inputs.target }}
+  BACKEND: ${{ inputs.backend }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  dispatch:
+    name: Dispatch regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      branch: ${{ steps.child.outputs.branch }}
+      sha: ${{ steps.child.outputs.sha }}
+      run_id: ${{ steps.child.outputs.run_id }}
+    steps:
+      - &checkout_scripts
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - id: child
+        env:
+          SOURCE_BRANCH: ${{ inputs.branch }}
+          SOURCE_SHA: ${{ inputs.sha }}
+        run: python3 .github/scripts/weekly_regression.py dispatch
+
+  first:
+    name: Wait for first attempt
+    needs: dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      outcome: ${{ steps.watch.outputs.outcome }}
+      ready: ${{ steps.watch.outputs.ready }}
+    steps:
+      - *checkout_scripts
+      - id: watch
+        env:
+          CHILD_RUN_ID: ${{ needs.dispatch.outputs.run_id }}
+          SOURCE_SHA: ${{ needs.dispatch.outputs.sha }}
+        run: python3 .github/scripts/weekly_regression.py first
+
+  retry:
+    name: Retry failed regression once
+    needs: [dispatch, first]
+    if: ${{ !cancelled() && needs.first.outputs.outcome == 'failed' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    outputs:
+      outcome: ${{ steps.watch.outputs.outcome }}
+      ready: ${{ steps.watch.outputs.ready }}
+    steps:
+      - *checkout_scripts
+      - id: watch
+        env:
+          CHILD_RUN_ID: ${{ needs.dispatch.outputs.run_id }}
+          SOURCE_SHA: ${{ needs.dispatch.outputs.sha }}
+        run: python3 .github/scripts/weekly_regression.py retry

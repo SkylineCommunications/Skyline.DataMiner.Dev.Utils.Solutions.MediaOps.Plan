@@ -30,6 +30,7 @@ For public contract changes, check source/binary compatibility, overload/default
 - A resource's availability is shared across pools containing it. Concurrency, quantitative capacity and qualitative capability constraints serve different purposes.
 - Time-dependent capabilities constrain overlapping bookings. Validate the API's actual overlap/time-window behavior rather than infer a contract from a dropdown list.
 - Configurations supply runtime values; properties supply metadata. Neither automatically establishes an eligibility requirement.
+- The `2.0.X` schema has no resource pool Flow Rules. For comparisons with newer graph validation, see the [main-line Flow Rules guide](https://github.com/SkylineCommunications/Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan/blob/main/Documentation/Advanced%20Topics.md#flow-rules).
 - Linked pools can create related nodes manually or automatically. Inspect the selection policy and no-eligible-resource behavior before assuming every linked pool must resolve immediately.
 - Externally managed resources/pools can belong to PNO. For ownership/edit restrictions, load [PNO](people-and-organizations.md).
 - DOM-to-core synchronization can distinguish differences, blockers and applicable actions. Trace report generation separately from mutation, including partial-success results for bulk operations.
@@ -66,6 +67,7 @@ Start in `DevPack/API/Objects/Workflow/`, corresponding `Repositories/Workflow/`
 - Draft persistence, tentative validation/reservation, confirmation and automatic assignment are separate steps. A handled availability failure can intentionally leave a saved Draft job; read the typed exception and save sequence.
 - Bulk operations can partially succeed. Inspect successful/unsuccessful IDs and typed trace data instead of assuming all-or-nothing behavior or parsing error strings.
 - Recurrence includes occurrence generation, repeat invocation/idempotency, series relationships and future-job cancellation. Separate API behavior from the external generator script's responsibility.
+- On `2.0.X`, configure series-wide properties on the source job. `RecurringJob.FromJob` copies them and the node properties; see [FromJobTests](../../../../DevPack.Tests/Workflow/RecurringJobs/FromJobTests.cs). Trace occurrence generation through `Job.FromRecurringJob` and [FromRecurringJobTests](../../../../DevPack.Tests/Workflow/Jobs/FromRecurringJobTests.cs). A saved series rejects every `RecurringJobs.Update(...)` call, including a description-only edit; see `UpdateExistingRecurringJobIsBlocked` in [BasicTests](../../../../DevPack.Tests/Workflow/RecurringJobs/BasicTests.cs).
 - Job information/nodes/timing can update DOM, core reservations, lightweight query data and Live configuration. Inspect all representations reached by the changed path, not every representation for every change.
 
 ## Configuration and shared contracts
@@ -85,7 +87,7 @@ Start in [API/Querying](../../../../DevPack/API/Querying/) and [Storage](../../.
 - Trace filtering, paging, sorting, null/value conversion and API-to-DOM/core field mappings through the actual query path. Check supported combinations and page boundaries reached by the change.
 - Lightweight/persisted projections are not complete API objects. Follow their writes and readers before treating an omitted field as data loss.
 - Cache invalidation, subscriptions and connection-scoped state must be understood in their real ownership/lifetime. Follow readers/writers and disposal rather than proposing a new cache or polling layer without need.
-- [DOM models](../../../../DevPack/Storage/DOM/Model/) contain generated wrappers and mappings. Check their stable IDs against the [Plan schema declarations](../../../../DevPack/Storage/DOM/Definitions/) or the owning DevPack for cross-module references. The application package runs the installers; it does not own these declarations. A fresh simulation alone does not prove upgrade compatibility.
+- [DOM models](../../../../DevPack/Storage/DOM/Model/) contain generated wrappers and mappings. Check their stable IDs against the [Plan schema declarations](../../../../DevPack/Storage/DOM/Definitions/) or the owning DevPack for cross-module references. On `2.0.X`, also check the [schemas imported by the Plan solution](packaging-and-ci.md#public-api-and-persisted-contracts). A fresh simulation alone does not prove upgrade compatibility.
 - Check the simulation's query/message/storage support when interpreting a test, but do not change simulation behavior to conceal a production mismatch.
 
 ## Further reading

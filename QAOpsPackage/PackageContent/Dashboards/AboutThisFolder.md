@@ -1,1 +1,3 @@
-This folder can contain .zip files containing dashboards exported from DataMiner. They will be imported during installation of a .dmapp.
+# Dashboards
+
+Exported dashboard `.zip` files placed here are imported during package installation. The Plan test package includes no dashboard exports of its own. For the integration test reports, see [Test results](../../../README.md#test-results).

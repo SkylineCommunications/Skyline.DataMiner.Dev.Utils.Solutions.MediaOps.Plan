@@ -177,7 +177,7 @@ var settingsCalculator = ConfigurationStateCalculator.ForSettings(planApi, liveA
 var poolState = settingsCalculator.GetConfigurationState(pool.OrchestrationSettings);
 ```
 
-`Job`, `RecurringJob` and `JobNode`/`RecurringJobNode` also expose the last-calculated value directly through their `ConfigurationState` property (populated when the job/recurring job is created or updated), and `JobExposers.ConfigurationState` / `JobExposers.Nodes.ConfigurationState` let you query on it.
+Jobs, recurring jobs, and their nodes expose the last calculated value through `ConfigurationState`. It is stored when a job is created or updated, and when a recurring job is created. For jobs, query it with `JobExposers.ConfigurationState` or `JobExposers.Nodes.ConfigurationState`.
 
 ## Data References and Reference Resolution
 
@@ -373,13 +373,7 @@ var api = engine.GetMediaOpsPlanApi();
 api.SetLogger(new AutomationLogger(engine));
 ```
 
-The API can also be retrieved from an `IConnection`, `SLProtocol`, or `GQIDMS`; set the logger on the returned API instance:
-
-```csharp
-connection.GetMediaOpsPlanApi().SetLogger(logger);
-protocol.GetMediaOpsPlanApi().SetLogger(logger);
-dms.GetMediaOpsPlanApi().SetLogger(logger);
-```
+The same applies to clients obtained from an `IConnection`, `SLProtocol`, or `GQIDMS`. [Get the client for your context](Getting%20Started.md#obtaining-an-api-instance), set its logger, and use that instance for subsequent calls. A later call to `GetMediaOpsPlanApi()` creates a new client with its own logger.
 
 ### Automation Logger Example
 
@@ -467,7 +461,7 @@ When deploying both schemas through the DevPacks, install `(slc)people_organizat
 
 The DevPack declarations are authoritative. Removed fields and section links are retained as soft-deleted metadata. Each module's DOM Manager is reinitialized after reconciliation. Errors propagate and completed writes are not rolled back.
 
-Use the `2.0.X` installer only on a compatible schema. It does not include Flow Rules and can soft-delete fields from the newer Plan schema.
+Use the `2.0.X` installer only on a compatible schema, including on regression targets. It does not declare Flow Rules and can soft-delete fields from a newer Plan schema.
 
 This method does not deploy application scripts, seed fixtures, migrate instance data, or register the solution.
 

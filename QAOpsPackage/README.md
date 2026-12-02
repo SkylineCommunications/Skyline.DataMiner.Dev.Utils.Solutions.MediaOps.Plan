@@ -1,10 +1,10 @@
 # QAOpsPackage
 
-This project builds a **DataMiner QAOps Test Package** (`.dmtest`) for `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan`.
+This project builds a **DataMiner QAOps Test Package** (`.dmtest`) for `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan`. The legacy workflow builds the same project with `-p:DataMinerType=Package` to deploy the installer and Catalog prerequisites as a `.dmapp` before running the tests directly.
 
 ## What this package tests
 
-When this package runs in QAOps, it executes the complete harvested `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Tests` MSTest assembly. CI uses the same suite for simulated **Unit Tests** and real-Agent **Integration Tests**.
+QAOps executes the harvested [DevPack.Tests](../DevPack.Tests/) MSTest assembly. CI runs the same suite in simulation for **Unit Tests** and with a real-Agent connection for **Integration Tests**. [DevPack.UnitTesting](../DevPack.UnitTesting/) is its simulation support library.
 
 The integration tests cover the MediaOps Plan API against a real DataMiner System, including:
 
@@ -25,20 +25,20 @@ The QAOps target must run DataMiner 10.6.11 or later. For a local build, store a
    The solution release selected by `Range 2` runs its own installer and supplies the initial Plan and People & Organizations DOM schemas. Release `2.0.0`, for example, imports the shipped JSON schemas and seeds the same shared fixtures. The range does not pin that release or its installer behavior.
 
 2. The `InstallDomModules()` extension from the Plan DevPack built from this checkout reconciles Properties, Relationships, Resource Studio, and Workflow on top of the deployed solution. It does not reconcile the People & Organizations schema.
-3. The test package creates the `Job Types` and `Resource Pools` category scopes and the reserved `Job` relationship object type only if they are missing. The fallback creates the reserved object type directly through DOM because the public API does not allow creating reserved names.
+3. The installer creates the `Job Types` and `Resource Pools` category scopes and the reserved `Job` relationship object type only if they are missing. It creates the reserved object type directly through DOM because the public API does not allow creating reserved names.
 
 **Intentional overlap for now:** QAOps reconciles the Plan schemas after the full solution has already installed them. The fixture checks are fallbacks and skip entries that the solution already seeded. Keep this redundancy until provisioning ownership is clarified. These tests exercise the source-built DevPack on top of a full solution deployment, not a fresh DevPack-only installation.
 
 Use a target and an embedded solution release compatible with the `2.0.X` schema. The DevPack under test does not include Flow Rules. Its installer can soft-delete fields from a newer schema, including one supplied by the embedded solution.
 
-Test initialization and reconnects do not run this setup. The shared scopes and relationship object type remain on the target after a run. Real-Agent quarantine tests still require the `MediaOps_SRM_QuarantineHandling` callback to be configured on the target. Check what the selected solution release deploys and what the environment provides separately.
+Test initialization and reconnects do not run this setup. Real-Agent quarantine tests require the `MediaOps_SRM_QuarantineHandling` callback to be configured on the target. Check what the selected solution release deploys and what the environment provides separately.
 
 This package currently contains:
 
 - the Standard Data Model Registration, Categories, and full MediaOps Plan solution packages declared in [`PackageContent/CatalogReferences.xml`](PackageContent/CatalogReferences.xml)
 - `Scripts/Install.xml` and its dependencies in `Scripts/InstallDependencies`, including the Plan DevPack built from this checkout
 - the harvested build output of `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Tests`, including the library built from the checked-out source
-- the QAOps pipeline scripts in `TestPackagePipeline`
+- the [QAOps pipeline scripts](TestPackageContent/TestPackagePipeline/)
 
 Visual Studio references the Plan DevPack project directly, and the solution builds the test project before the package. The install script compiles before it can install the embedded prerequisites. Because the SDK normally omits solution-library NuGet DLLs from `Scripts/InstallDependencies`, the package build stages the required DLLs from the active DevPack build and bundles them as direct assembly references.
 
@@ -46,13 +46,14 @@ Visual Studio references the Plan DevPack project directly, and the solution bui
 
 [`Plan-CICD.yml`](../.github/workflows/Plan-CICD.yml) runs validation, builds `MediaOps Plan.UnitTests.slnf` with MSBuild, and runs the complete simulated suite with VSTest. This unit build harvests test output into the runner's temporary directory to avoid Windows path-length limits.
 
-Manual runs, eligible current-head approvals of non-draft same-repository PRs targeting `main` or RC branches matching `*.*.X`, and pushes of release tags that do not contain `-alpha` then run the full suite through `dataminer-qaops test-run-and-wait`.
+When [integration is required](../README.md#triggers-and-job-order), `USE_QAOPS` selects one backend. A **Plan CICD** dispatch can override the repository setting for that run with `use_qaops`:
 
-Branch pushes run Skyline CICD after validation and simulated tests pass. Tags containing `-alpha` skip the QAOps publishing gate; all other release tags require QAOps to pass. Prerelease tags publish to GitHub Packages. Stable tags also require matching release-branch ancestry and publish to nuget.org. NuGet publication runs only on tag pushes.
+- `true`: build the `.dmtest` and submit it with `dataminer-qaops test-run-and-wait`. The QAOps Bridge runs the harvested suite. See [QAOps configuration](../README.md#qaops-configuration).
+- `false`: [Plan Regression](../.github/workflows/Plan-Regression.yml) builds the `.dmapp`, uploads it to the volatile Catalog, deploys it, and runs the same test DLL from Windows via SLNet. The QAOps PowerShell pipeline is not used. See [Legacy configuration](../README.md#legacy-configuration).
 
-Tag-triggered QAOps runs and eligible approvals of PRs targeting RC branches (`*.*.X`) use the `MediaOps RC` environment after the applicable validation and simulated tests pass. Eligible approvals of PRs targeting `main` use `MediaOps RT`. Manual runs select an environment through `target_env`, including `MediaOps RC`. The selected environment can override the repository-level `QAOPS_CONFIGURATION_ID` and `QAOPS_TEST_SUITE_ID` variables and `QAOPS_TOKEN` secret. Integration runs are serialized per target, so RC approvals and tag runs share the same queue.
+Both paths hold the target's queue until the tests finish. [Plan Weekly](../.github/workflows/Plan-Weekly.yml) pins `main` for `MediaOps RT` and the highest numeric release branch for `MediaOps RC`. On Sunday at 01:00 UTC, it runs legacy then QAOps on RT and only QAOps on RC. Manual weekly runs use both backends at the same commit on each target. The weekly summary links each **Plan CICD** attempt. A retry of a confirmed legacy test failure includes a fresh deployment. See [Test results](../README.md#test-results) for the artifacts from each attempt.
 
-The workflow restores the test project before building `QAOpsPackage.csproj` with a tag-derived or run-specific version, revalidates the current PR head and target for approval-triggered runs, submits that exact `.dmtest`, and uploads the QAOps results JSON.
+The [execution script](TestPackageContent/TestPackagePipeline/2.TestPackageExecution.ps1) reports `pipeline_ExecuteMediaOpsPlanIntegrationTests` separately from individual MSTest cases. For a weekly QAOps retry, `TESTSFAILED` must include a failed MSTest case and an `Ok` for that marker, with no `Fail` for the same marker. `PowerShell Failure` and `General Phase Failure` are system messages and do not count as failed tests.
 
 ## What gets cleaned up after the run
 
@@ -66,9 +67,6 @@ The integration tests create and track test data, and the test cleanup code atte
 - elements and services
 - core resources and core resource pools
 
-However, this cleanup is **best-effort**, not a hard guarantee. The cleanup code intentionally ignores cleanup failures so the package can continue disposing the remaining tracked objects. Because of that, this README should **not** claim that absolutely everything is always removed.
+Cleanup is **best-effort**. If a delete or deprecate operation fails, cleanup continues with the remaining tracked objects. Some temporary data may remain until the QAOps test environment is discarded.
 
-So the correct expectation is:
-
-- **Usually cleaned up:** the temporary test objects created by the integration tests.
-- **Not guaranteed to be fully clean in every failure scenario:** if one of the delete/deprecate operations fails, some test data can remain in the QAOps test environment until that environment is discarded.
+Test cleanup does not remove the installed Catalog packages, reconciled DOM schemas, or shared test fixtures.
