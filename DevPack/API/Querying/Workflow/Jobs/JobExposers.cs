@@ -5,6 +5,7 @@
 	using System.Linq;
 
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
+	using Skyline.DataMiner.SDM.Exposers;
 
 	/// <summary>
 	/// Provides exposers for querying and filtering <see cref="Job"/> objects.
