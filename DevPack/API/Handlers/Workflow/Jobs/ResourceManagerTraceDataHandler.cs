@@ -33,14 +33,20 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 		private readonly IReadOnlyDictionary<Guid, CoreReservation> submittedReservations;
 
+		private readonly IReadOnlyDictionary<Guid, CoreReservation> persistedReservations;
+
 		private readonly Dictionary<Guid, MediaOpsTraceData> traceDataPerReservationId = new Dictionary<Guid, MediaOpsTraceData>();
 
 		private readonly Dictionary<Guid, string> resourceNameByDomId = new Dictionary<Guid, string>();
 
-		public ResourceManagerTraceDataHandler(MediaOpsPlanApi planApi, IEnumerable<CoreReservation> submittedReservations = null)
+		public ResourceManagerTraceDataHandler(
+			MediaOpsPlanApi planApi,
+			IEnumerable<CoreReservation> submittedReservations = null,
+			IEnumerable<CoreReservation> persistedReservations = null)
 		{
 			this.planApi = planApi ?? throw new ArgumentNullException(nameof(planApi));
 			this.submittedReservations = (submittedReservations ?? Enumerable.Empty<CoreReservation>()).ToDictionary(x => x.ID);
+			this.persistedReservations = (persistedReservations ?? Enumerable.Empty<CoreReservation>()).ToDictionary(x => x.ID);
 		}
 
 		public IReadOnlyDictionary<Guid, MediaOpsTraceData> Translate(ICollection<ResourceManagerErrorData> resourceManagerErrors)
@@ -311,6 +317,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				planApi.Logger.Warning(this, $"Cannot identify capacity conflicts for capacity {missingCapacityId}: the capacity profile is unavailable.");
 			}
 
+			var reservationsById = reservations.ToDictionary(x => x.ID);
+			foreach (var persistedReservation in persistedReservations.Values)
+			{
+				reservationsById[persistedReservation.ID] = persistedReservation;
+			}
+
 			foreach (var unavailableResource in unavailableResources)
 			{
 				if (unavailableResource.SubmittedReservation == null)
@@ -325,18 +337,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 					continue;
 				}
 
-				var candidates = reservations.Where(x =>
+				var candidates = reservationsById.Values.Where(x =>
 					x.ID != unavailableResource.ReservationId
-					&& !submittedReservations.ContainsKey(x.ID)
+					&& ClaimsResources(x)
 					&& x.ResourcesInReservationInstance.Any(y => y.GUID == unavailableResource.CoreResourceId)
 					&& x.TimeRange.Start < unavailableResource.RequestedTimeRange.Stop
 					&& unavailableResource.RequestedTimeRange.Start < x.TimeRange.Stop)
-					.Concat(submittedReservations.Values.Where(x =>
-						x.ID != unavailableResource.ReservationId
-						&& ClaimsResources(x)
-						&& x.ResourcesInReservationInstance.Any(y => y.GUID == unavailableResource.CoreResourceId)
-						&& x.TimeRange.Start < unavailableResource.RequestedTimeRange.Stop
-						&& unavailableResource.RequestedTimeRange.Start < x.TimeRange.Stop))
 					.ToList();
 				var concurrencyConflicts = GetConcurrencyConflicts(unavailableResource, resource.MaxConcurrency, candidates);
 				var capacityConflicts = GetCapacityConflicts(unavailableResource, resource, capacitiesById, candidates);
@@ -357,21 +363,31 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		{
 			var requested = unavailableResource.SubmittedReservation;
 			var resourceId = unavailableResource.CoreResourceId;
-			var requestedCount = requested.ResourcesInReservationInstance.Count(x => x.GUID == resourceId);
-			if (requestedCount == 0)
+			int GetEffectiveConcurrencyCount(CoreReservation reservation) =>
+				reservation.ResourcesInReservationInstance
+					.Where(x => x.GUID == resourceId)
+					.Sum(x => x.ConcurrencyUsageType == ConcurrencyUsageType.None
+						? 0
+						: x.ConcurrencyUsageType == ConcurrencyUsageType.All
+							? Math.Max(1, maxConcurrency)
+							: 1);
+
+			var requestedCount = GetEffectiveConcurrencyCount(requested);
+			if (requestedCount <= 0)
 			{
 				return new HashSet<Guid>();
 			}
 
+			var candidateUsages = candidates
+				.Select(x => (Reservation: x, Count: GetEffectiveConcurrencyCount(x)))
+				.Where(x => x.Count > 0)
+				.ToList();
 			var range = unavailableResource.RequestedTimeRange;
 			DateTime Start(CoreReservation x) => x.TimeRange.Start > range.Start ? x.TimeRange.Start : range.Start;
 			DateTime End(CoreReservation x) => x.TimeRange.Stop < range.Stop ? x.TimeRange.Stop : range.Stop;
 
-			var events = candidates.SelectMany(x =>
-			{
-				var count = x.ResourcesInReservationInstance.Count(y => y.GUID == resourceId);
-				return new[] { (Time: Start(x), Delta: count), (Time: End(x), Delta: -count) };
-			})
+			var events = candidateUsages.SelectMany(x =>
+				new[] { (Time: Start(x.Reservation), Delta: x.Count), (Time: End(x.Reservation), Delta: -x.Count) })
 				.Concat(new[] { (Time: range.Start, Delta: 0), (Time: range.Stop, Delta: 0) })
 				.GroupBy(x => x.Time)
 				.Select(x => (Time: x.Key, Delta: x.Sum(y => y.Delta)))
@@ -387,8 +403,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				overloadedPrefix[i + 1] = overloadedPrefix[i] + (activeCount > Math.Max(1, maxConcurrency) ? 1 : 0);
 			}
 
-			return candidates.Where(x => overloadedPrefix[eventIndices[End(x)]] > overloadedPrefix[eventIndices[Start(x)]])
-				.Select(x => x.ID)
+			return candidateUsages
+				.Where(x => overloadedPrefix[eventIndices[End(x.Reservation)]] > overloadedPrefix[eventIndices[Start(x.Reservation)]])
+				.Select(x => x.Reservation.ID)
 				.ToHashSet();
 		}
 
@@ -446,7 +463,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		private static bool UsesCompleteCapacity(CoreReservation reservation, Guid resourceId)
 		{
 			return reservation.ResourcesInReservationInstance
-				.OfType<ServiceResourceUsageDefinition>()
 				.Any(x => x.GUID == resourceId && x.UsesCompleteCapacity);
 		}
 
@@ -539,7 +555,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		private static IEnumerable<MultiResourceCapacityUsage> GetCapacityUsages(CoreReservation reservation, Guid resourceId)
 		{
 			return reservation.ResourcesInReservationInstance
-				.OfType<ServiceResourceUsageDefinition>()
 				.Where(x => x.GUID == resourceId)
 				.SelectMany(x => x.RequiredCapacities ?? Enumerable.Empty<MultiResourceCapacityUsage>());
 		}
@@ -556,14 +571,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				.Select(x => x.CapabilityProfileID)
 				.ToHashSet();
 			var requestedCapabilities = unavailableResource.SubmittedReservation.ResourcesInReservationInstance
-				.OfType<ServiceResourceUsageDefinition>()
 				.Where(x => x.GUID == unavailableResource.CoreResourceId)
 				.SelectMany(x => x.RequiredCapabilities ?? Enumerable.Empty<ResourceCapabilityUsage>())
 				.Where(x => dynamicCapabilityIds.Contains(x.CapabilityProfileID) && x.RequiredString != null)
 				.ToList();
 
 			return candidate.ResourcesInReservationInstance
-				.OfType<ServiceResourceUsageDefinition>()
 				.Where(x => x.GUID == unavailableResource.CoreResourceId)
 				.SelectMany(x => x.RequiredCapabilities ?? Enumerable.Empty<ResourceCapabilityUsage>())
 				.Any(x => x.RequiredString != null && requestedCapabilities.Any(y =>
