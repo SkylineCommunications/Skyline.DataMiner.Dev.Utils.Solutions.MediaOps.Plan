@@ -290,6 +290,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 			var reservations = planApi.CoreHelpers.ResourceManagerHelper.GetReservationInstances(unavailableResources, Filter)
 				.Where(x => x != null && ClaimsResources(x))
+				.GroupBy(x => x.ID)
+				.Select(x => x.First())
 				.ToList();
 			var resourcesById = planApi.CoreHelpers.ResourceManagerHelper
 				.GetResources(unavailableResources.Select(x => x.CoreResourceId), id => Skyline.DataMiner.Net.Messages.ResourceExposers.ID.Equal(id))
@@ -402,6 +404,15 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				return conflictingReservations;
 			}
 
+			var requestedUsesCompleteCapacity = UsesCompleteCapacity(unavailableResource.SubmittedReservation, unavailableResource.CoreResourceId);
+			foreach (var candidate in candidates)
+			{
+				if (requestedUsesCompleteCapacity || UsesCompleteCapacity(candidate, unavailableResource.CoreResourceId))
+				{
+					conflictingReservations.Add(candidate.ID);
+				}
+			}
+
 			foreach (var resourceCapacity in resource.Capacities)
 			{
 				if (resourceCapacity?.Value == null
@@ -430,6 +441,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			}
 
 			return conflictingReservations;
+		}
+
+		private static bool UsesCompleteCapacity(CoreReservation reservation, Guid resourceId)
+		{
+			return reservation.ResourcesInReservationInstance
+				.OfType<ServiceResourceUsageDefinition>()
+				.Any(x => x.GUID == resourceId && x.UsesCompleteCapacity);
 		}
 
 		private static HashSet<Guid> GetNumberCapacityConflicts(
