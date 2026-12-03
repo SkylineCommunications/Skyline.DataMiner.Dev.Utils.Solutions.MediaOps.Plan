@@ -298,7 +298,7 @@
 				x => helper.GetReservationInstances(x));
 		}
 
-		public static bool TryCreateOrUpdateReservationInstancesInBatches(this ResourceManagerHelper helper, IEnumerable<ReservationInstance> reservationInstances, out ReservationInstanceBulkOperationResult result, Func<IReadOnlyCollection<ReservationInstance>, ITraceDataHandler<ResourceManagerErrorData>> traceDataHandlerFactory = null, IReadOnlyCollection<Guid> newReservationIds = null)
+		public static bool TryCreateOrUpdateReservationInstancesInBatches(this ResourceManagerHelper helper, IEnumerable<ReservationInstance> reservationInstances, out ReservationInstanceBulkOperationResult result, Func<IReadOnlyCollection<ReservationInstance>, IReadOnlyCollection<ReservationInstance>, ITraceDataHandler<ResourceManagerErrorData>> traceDataHandlerFactory = null, IReadOnlyCollection<Guid> newReservationIds = null)
 		{
 			if (helper == null)
 			{
@@ -483,7 +483,7 @@
 			return new ResourceBulkOperationResult(successfulItems, unsuccessfulIds, traceDataPerItem);
 		}
 
-		private static ReservationInstanceBulkOperationResult InnerCreateOrUpdateReservationInstancesInBatches(ResourceManagerHelper helper, IEnumerable<ReservationInstance> reservationInstances, Func<IReadOnlyCollection<ReservationInstance>, ITraceDataHandler<ResourceManagerErrorData>> traceDataHandlerFactory, IReadOnlyCollection<Guid> newReservationIds)
+		private static ReservationInstanceBulkOperationResult InnerCreateOrUpdateReservationInstancesInBatches(ResourceManagerHelper helper, IEnumerable<ReservationInstance> reservationInstances, Func<IReadOnlyCollection<ReservationInstance>, IReadOnlyCollection<ReservationInstance>, ITraceDataHandler<ResourceManagerErrorData>> traceDataHandlerFactory, IReadOnlyCollection<Guid> newReservationIds)
 		{
 			var successfulItems = new List<ReservationInstance>();
 			var unsuccessfulIds = new HashSet<Guid>();
@@ -512,7 +512,7 @@
 				if (resourceManagerErrors.Count > 0)
 				{
 					var traceDataPerReservationId = traceDataHandlerFactory != null
-						? traceDataHandlerFactory(requested).Translate(resourceManagerErrors)
+						? traceDataHandlerFactory(requested, res).Translate(resourceManagerErrors)
 						: GroupRawErrorsBySubjectId(resourceManagerErrors);
 
 					var requestedIds = new HashSet<Guid>(requested.Select(x => x.ID));
