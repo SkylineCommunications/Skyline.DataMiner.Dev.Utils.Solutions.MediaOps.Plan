@@ -399,7 +399,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			IReadOnlyCollection<CoreReservation> candidates)
 		{
 			var conflictingReservations = new HashSet<Guid>();
-			if (resource.Capacities == null || unavailableResource.SubmittedReservation == null)
+			if (resource.Capacities == null || resource.Capacities.Count == 0 || unavailableResource.SubmittedReservation == null)
 			{
 				return conflictingReservations;
 			}
