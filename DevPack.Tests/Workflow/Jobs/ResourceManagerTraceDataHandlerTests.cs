@@ -607,6 +607,49 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		}
 
 		[TestMethod]
+		public void Translate_Quarantine_PersistedCandidateNotInLookup_ReportsConflict()
+		{
+			var (api, resources) = CreateContextWithResources(1, concurrency: 1);
+			var planApi = (MediaOpsPlanApi)api;
+			var resourceId = resources[0].CoreResourceId;
+			var start = DateTime.UtcNow.AddHours(1);
+			var blockingJobId = Guid.NewGuid();
+			var persistedCandidate = CreateReservation(resourceId, start, 0, 20, blockingJobId);
+			var updated = CreateReservation(resourceId, start, 0, 20, Guid.NewGuid());
+			var error = CreateQuarantineError(CreateQuarantinedReservation(
+				updated.ID,
+				CreateQuarantinedUsage(resourceId, updated.ID)));
+
+			var result = new ResourceManagerTraceDataHandler(planApi, new[] { updated }, new[] { persistedCandidate }).Translate(new[] { error });
+
+			var notAvailable = result[updated.ID].ErrorData.OfType<JobResourceNotAvailableError>().Single();
+			CollectionAssert.AreEqual(new[] { blockingJobId }, notAvailable.ConflictingJobIds.ToArray());
+			Assert.AreEqual($"Resource '{resources[0].Name}' is not available during the requested time range. It is already in use by 1 other booking(s).", notAvailable.ErrorMessage);
+		}
+
+		[TestMethod]
+		public void Translate_Quarantine_PersistedVersionReplacesStaleLookupCandidate()
+		{
+			var (api, resources) = CreateContextWithResources(2, concurrency: 1);
+			var planApi = (MediaOpsPlanApi)api;
+			var resourceId = resources[0].CoreResourceId;
+			var start = DateTime.UtcNow.AddHours(1);
+			var staleJobId = Guid.NewGuid();
+			var staleCandidate = CreateStoredReservation(planApi, resourceId, start, 0, 20, staleJobId);
+			var persistedVersion = CreateReservation(resources[1].CoreResourceId, start, 0, 20, staleJobId);
+			persistedVersion.ID = staleCandidate.ID;
+			var updated = CreateReservation(resourceId, start, 0, 20, Guid.NewGuid());
+			var error = CreateQuarantineError(CreateQuarantinedReservation(
+				updated.ID,
+				CreateQuarantinedUsage(resourceId, updated.ID)));
+
+			var result = new ResourceManagerTraceDataHandler(planApi, new[] { updated }, new[] { persistedVersion }).Translate(new[] { error });
+
+			var notAvailable = result[updated.ID].ErrorData.OfType<JobResourceNotAvailableError>().Single();
+			Assert.AreEqual(0, notAvailable.ConflictingJobIds.Count);
+		}
+
+		[TestMethod]
 		public void Translate_Quarantine_Concurrency_ExcludesBookingsOutsideOverloadedPeriod()
 		{
 			var (api, resources) = CreateContextWithResources(1, concurrency: 2);
