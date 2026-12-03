@@ -15,6 +15,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	using Skyline.DataMiner.Net.ResourceManager.Objects;
 	using Skyline.DataMiner.Net.ResponseErrorData;
 	using Skyline.DataMiner.Net.SRM.Capabilities;
+	using Skyline.DataMiner.Net.SRM.Capacities;
 	using Skyline.DataMiner.Net.SRM.Quarantine;
 	using Skyline.DataMiner.Net.Time;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
@@ -293,6 +294,20 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			var resourcesById = planApi.CoreHelpers.ResourceManagerHelper
 				.GetResources(unavailableResources.Select(x => x.CoreResourceId), id => Skyline.DataMiner.Net.Messages.ResourceExposers.ID.Equal(id))
 				.ToDictionary(x => x.ID);
+			var capacityIds = resourcesById.Values
+				.Where(x => x.Capacities != null)
+				.SelectMany(x => x.Capacities)
+				.Select(x => x.CapacityProfileID)
+				.Distinct()
+				.ToList();
+			var capacitiesById = capacityIds.Count == 0
+				? new Dictionary<Guid, Capacity>()
+				: planApi.Capacities.Read(capacityIds).ToDictionary(x => x.Id);
+
+			foreach (var missingCapacityId in capacityIds.Where(x => !capacitiesById.ContainsKey(x)))
+			{
+				planApi.Logger.Warning(this, $"Cannot identify capacity conflicts for capacity {missingCapacityId}: the capacity profile is unavailable.");
+			}
 
 			foreach (var unavailableResource in unavailableResources)
 			{
@@ -322,10 +337,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 						&& unavailableResource.RequestedTimeRange.Start < x.TimeRange.Stop))
 					.ToList();
 				var concurrencyConflicts = GetConcurrencyConflicts(unavailableResource, resource.MaxConcurrency, candidates);
+				var capacityConflicts = GetCapacityConflicts(unavailableResource, resource, capacitiesById, candidates);
 
 				foreach (var reservation in candidates)
 				{
 					if (concurrencyConflicts.Contains(reservation.ID)
+						|| capacityConflicts.Contains(reservation.ID)
 						|| HasTimeDependentCapabilityConflict(unavailableResource, resource, reservation))
 					{
 						unavailableResource.AddConflictingReservation(reservation);
@@ -371,6 +388,147 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			return candidates.Where(x => overloadedPrefix[eventIndices[End(x)]] > overloadedPrefix[eventIndices[Start(x)]])
 				.Select(x => x.ID)
 				.ToHashSet();
+		}
+
+		private static HashSet<Guid> GetCapacityConflicts(
+			UnavailableResource unavailableResource,
+			CoreResource resource,
+			IReadOnlyDictionary<Guid, Capacity> capacitiesById,
+			IReadOnlyCollection<CoreReservation> candidates)
+		{
+			var conflictingReservations = new HashSet<Guid>();
+			if (resource.Capacities == null || unavailableResource.SubmittedReservation == null)
+			{
+				return conflictingReservations;
+			}
+
+			foreach (var resourceCapacity in resource.Capacities)
+			{
+				if (resourceCapacity?.Value == null
+					|| !capacitiesById.TryGetValue(resourceCapacity.CapacityProfileID, out var capacityDefinition))
+				{
+					continue;
+				}
+
+				if (capacityDefinition is NumberCapacity)
+				{
+					conflictingReservations.UnionWith(GetNumberCapacityConflicts(
+						unavailableResource,
+						resourceCapacity.CapacityProfileID,
+						resourceCapacity.Value.MaxDecimalQuantity,
+						candidates));
+				}
+				else if (capacityDefinition is RangeCapacity && resourceCapacity.Value.MinDecimalQuantity.HasValue)
+				{
+					conflictingReservations.UnionWith(GetRangeCapacityConflicts(
+						unavailableResource,
+						resourceCapacity.CapacityProfileID,
+						resourceCapacity.Value.MinDecimalQuantity.Value,
+						resourceCapacity.Value.MaxDecimalQuantity,
+						candidates));
+				}
+			}
+
+			return conflictingReservations;
+		}
+
+		private static HashSet<Guid> GetNumberCapacityConflicts(
+			UnavailableResource unavailableResource,
+			Guid capacityId,
+			decimal availableQuantity,
+			IReadOnlyCollection<CoreReservation> candidates)
+		{
+			var resourceId = unavailableResource.CoreResourceId;
+			var requestedQuantity = GetCapacityUsage(unavailableResource.SubmittedReservation, resourceId, capacityId);
+			if (requestedQuantity <= 0)
+			{
+				return new HashSet<Guid>();
+			}
+
+			var range = unavailableResource.RequestedTimeRange;
+			DateTime Start(CoreReservation x) => x.TimeRange.Start > range.Start ? x.TimeRange.Start : range.Start;
+			DateTime End(CoreReservation x) => x.TimeRange.Stop < range.Stop ? x.TimeRange.Stop : range.Stop;
+
+			var candidateUsages = candidates
+				.Select(x => (Reservation: x, Quantity: GetCapacityUsage(x, resourceId, capacityId)))
+				.Where(x => x.Quantity > 0)
+				.ToList();
+			var events = candidateUsages.SelectMany(x => new[]
+			{
+				(Time: Start(x.Reservation), Delta: x.Quantity),
+				(Time: End(x.Reservation), Delta: -x.Quantity),
+			})
+				.Concat(new[] { (Time: range.Start, Delta: 0m), (Time: range.Stop, Delta: 0m) })
+				.GroupBy(x => x.Time)
+				.Select(x => (Time: x.Key, Delta: x.Sum(y => y.Delta)))
+				.OrderBy(x => x.Time)
+				.ToList();
+			var eventIndices = events.Select((x, i) => (x.Time, Index: i)).ToDictionary(x => x.Time, x => x.Index);
+			var overloadedPrefix = new int[events.Count];
+			var activeQuantity = requestedQuantity;
+			for (var i = 0; i < events.Count - 1; i++)
+			{
+				activeQuantity += events[i].Delta;
+				overloadedPrefix[i + 1] = overloadedPrefix[i] + (activeQuantity > availableQuantity ? 1 : 0);
+			}
+
+			return candidateUsages
+				.Where(x => overloadedPrefix[eventIndices[End(x.Reservation)]] > overloadedPrefix[eventIndices[Start(x.Reservation)]])
+				.Select(x => x.Reservation.ID)
+				.ToHashSet();
+		}
+
+		private static HashSet<Guid> GetRangeCapacityConflicts(
+			UnavailableResource unavailableResource,
+			Guid capacityId,
+			decimal minimum,
+			decimal maximum,
+			IReadOnlyCollection<CoreReservation> candidates)
+		{
+			var resourceId = unavailableResource.CoreResourceId;
+			var requestedRanges = GetCapacityUsages(unavailableResource.SubmittedReservation, resourceId)
+				.Where(x => x.CapacityProfileID == capacityId && x.RangeStart.HasValue && x.DecimalQuantity > 0)
+				.Where(x => x.RangeStart.Value >= minimum && x.RangeStart.Value + x.DecimalQuantity <= maximum)
+				.ToList();
+			if (requestedRanges.Count == 0)
+			{
+				return new HashSet<Guid>();
+			}
+
+			var timeRange = unavailableResource.RequestedTimeRange;
+			return candidates
+				.Where(candidate => candidate.TimeRange.Start < timeRange.Stop && timeRange.Start < candidate.TimeRange.Stop)
+				.Where(candidate => GetCapacityUsages(candidate, resourceId)
+					.Where(x => x.CapacityProfileID == capacityId && x.RangeStart.HasValue && x.DecimalQuantity > 0)
+					.Where(x => x.RangeStart.Value >= minimum && x.RangeStart.Value + x.DecimalQuantity <= maximum)
+					.Any(candidateRange => requestedRanges.Any(requestedRange =>
+						RangesOverlap(
+							requestedRange.RangeStart.Value,
+							requestedRange.RangeStart.Value + requestedRange.DecimalQuantity,
+							candidateRange.RangeStart.Value,
+							candidateRange.RangeStart.Value + candidateRange.DecimalQuantity))))
+				.Select(x => x.ID)
+				.ToHashSet();
+		}
+
+		private static decimal GetCapacityUsage(CoreReservation reservation, Guid resourceId, Guid capacityId)
+		{
+			return GetCapacityUsages(reservation, resourceId)
+				.Where(x => x.CapacityProfileID == capacityId)
+				.Sum(x => x.DecimalQuantity);
+		}
+
+		private static IEnumerable<MultiResourceCapacityUsage> GetCapacityUsages(CoreReservation reservation, Guid resourceId)
+		{
+			return reservation.ResourcesInReservationInstance
+				.OfType<ServiceResourceUsageDefinition>()
+				.Where(x => x.GUID == resourceId)
+				.SelectMany(x => x.RequiredCapacities ?? Enumerable.Empty<MultiResourceCapacityUsage>());
+		}
+
+		private static bool RangesOverlap(decimal start1, decimal end1, decimal start2, decimal end2)
+		{
+			return start1 < end2 && start2 < end1;
 		}
 
 		private static bool HasTimeDependentCapabilityConflict(UnavailableResource unavailableResource, CoreResource resource, CoreReservation candidate)

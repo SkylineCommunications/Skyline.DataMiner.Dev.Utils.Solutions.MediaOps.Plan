@@ -394,7 +394,81 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			CollectionAssert.AreEquivalent(new[] { firstBlocker, secondBlocker }, notAvailable.ConflictingJobIds.ToArray());
 		}
 
-		private static CoreReservation CreateStoredReservation(MediaOpsPlanApi api, Guid resourceId, DateTime origin, int startMinute, int endMinute, Guid jobId, ReservationStatus status = ReservationStatus.Pending, Guid? capabilityId = null, string capabilityValue = null)
+		[TestMethod]
+		public void Translate_Quarantine_SharedNumberCapacity_ReportsOnlyCapacityContributors()
+		{
+			var (api, resources) = CreateContextWithResources(1, concurrency: 3);
+			var planApi = (MediaOpsPlanApi)api;
+			var resourceId = resources[0].CoreResourceId;
+			var capacity = planApi.Capacities.Create(new NumberCapacity
+			{
+				Name = Guid.NewGuid().ToString(),
+				RangeMin = 0,
+				RangeMax = 100,
+			});
+			var coreResource = planApi.CoreHelpers.ResourceManagerHelper.GetResource(resourceId);
+			coreResource.Capacities.Add(new MultiResourceCapacity
+			{
+				CapacityProfileID = capacity.Id,
+				Value = new Skyline.DataMiner.Net.Profiles.CapacityParameterValue { MaxDecimalQuantity = 10 },
+			});
+			planApi.CoreHelpers.ResourceManagerHelper.AddOrUpdateResources(true, new[] { coreResource });
+
+			var start = DateTime.UtcNow.AddHours(1);
+			var blockingJobId = Guid.NewGuid();
+			CreateStoredReservation(planApi, resourceId, start, 0, 10, blockingJobId, capacityId: capacity.Id, capacityQuantity: 6);
+			CreateStoredReservation(planApi, resourceId, start, 10, 20, Guid.NewGuid(), capacityId: capacity.Id, capacityQuantity: 1);
+			var updated = CreateStoredReservation(planApi, resourceId, start, 0, 20, Guid.NewGuid(), capacityId: capacity.Id, capacityQuantity: 2);
+			updated.ResourcesInReservationInstance.OfType<ServiceResourceUsageDefinition>().Single().RequiredCapacities.Single().DecimalQuantity = 5;
+			var error = CreateQuarantineError(CreateQuarantinedReservation(
+				updated.ID,
+				CreateQuarantinedUsage(resourceId, updated.ID)));
+
+			var result = new ResourceManagerTraceDataHandler(planApi, new[] { updated }).Translate(new[] { error });
+
+			var notAvailable = result[updated.ID].ErrorData.OfType<JobResourceNotAvailableError>().Single();
+			CollectionAssert.AreEqual(new[] { blockingJobId }, notAvailable.ConflictingJobIds.ToArray());
+			Assert.AreEqual($"Resource '{resources[0].Name}' is not available during the requested time range. It is already in use by 1 other booking(s).", notAvailable.ErrorMessage);
+		}
+
+		[TestMethod]
+		public void Translate_Quarantine_OverlappingRangeCapacity_ReportsOnlyCapacityContributors()
+		{
+			var (api, resources) = CreateContextWithResources(1, concurrency: 3);
+			var planApi = (MediaOpsPlanApi)api;
+			var resourceId = resources[0].CoreResourceId;
+			var capacity = planApi.Capacities.Create(new RangeCapacity
+			{
+				Name = Guid.NewGuid().ToString(),
+				RangeMin = 0,
+				RangeMax = 100,
+			});
+			var coreResource = planApi.CoreHelpers.ResourceManagerHelper.GetResource(resourceId);
+			coreResource.Capacities.Add(new MultiResourceCapacity
+			{
+				CapacityProfileID = capacity.Id,
+				Value = new Skyline.DataMiner.Net.Profiles.CapacityParameterValue { MinDecimalQuantity = 0, MaxDecimalQuantity = 100 },
+			});
+			planApi.CoreHelpers.ResourceManagerHelper.AddOrUpdateResources(true, new[] { coreResource });
+
+			var start = DateTime.UtcNow.AddHours(1);
+			var blockingJobId = Guid.NewGuid();
+			CreateStoredReservation(planApi, resourceId, start, 0, 20, blockingJobId, capacityId: capacity.Id, capacityQuantity: 10, capacityRangeStart: 20);
+			CreateStoredReservation(planApi, resourceId, start, 0, 20, Guid.NewGuid(), capacityId: capacity.Id, capacityQuantity: 10, capacityRangeStart: 40);
+			var updated = CreateStoredReservation(planApi, resourceId, start, 0, 20, Guid.NewGuid(), capacityId: capacity.Id, capacityQuantity: 10, capacityRangeStart: 60);
+			updated.ResourcesInReservationInstance.OfType<ServiceResourceUsageDefinition>().Single().RequiredCapacities.Single().RangeStart = 25;
+			var error = CreateQuarantineError(CreateQuarantinedReservation(
+				updated.ID,
+				CreateQuarantinedUsage(resourceId, updated.ID)));
+
+			var result = new ResourceManagerTraceDataHandler(planApi, new[] { updated }).Translate(new[] { error });
+
+			var notAvailable = result[updated.ID].ErrorData.OfType<JobResourceNotAvailableError>().Single();
+			CollectionAssert.AreEqual(new[] { blockingJobId }, notAvailable.ConflictingJobIds.ToArray());
+			Assert.AreEqual($"Resource '{resources[0].Name}' is not available during the requested time range. It is already in use by 1 other booking(s).", notAvailable.ErrorMessage);
+		}
+
+		private static CoreReservation CreateStoredReservation(MediaOpsPlanApi api, Guid resourceId, DateTime origin, int startMinute, int endMinute, Guid jobId, ReservationStatus status = ReservationStatus.Pending, Guid? capabilityId = null, string capabilityValue = null, Guid? capacityId = null, decimal? capacityQuantity = null, decimal? capacityRangeStart = null)
 		{
 			var reservation = new CoreReservation(new TimeRangeUtc(origin.AddMinutes(startMinute), origin.AddMinutes(endMinute)))
 			{
@@ -407,6 +481,21 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			if (capabilityId.HasValue)
 			{
 				usage.RequiredCapabilities.Add(new ResourceCapabilityUsage { CapabilityProfileID = capabilityId.Value, RequiredString = capabilityValue });
+			}
+
+			if (capacityId.HasValue != capacityQuantity.HasValue)
+			{
+				throw new ArgumentException("Both capacity profile ID and quantity must be supplied.");
+			}
+
+			if (capacityId.HasValue)
+			{
+				usage.RequiredCapacities.Add(new MultiResourceCapacityUsage
+				{
+					CapacityProfileID = capacityId.Value,
+					DecimalQuantity = capacityQuantity.Value,
+					RangeStart = capacityRangeStart,
+				});
 			}
 
 			reservation.ResourcesInReservationInstance.Add(usage);
