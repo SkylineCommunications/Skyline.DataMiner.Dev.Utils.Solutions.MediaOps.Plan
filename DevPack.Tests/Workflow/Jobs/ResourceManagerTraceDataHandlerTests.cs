@@ -335,22 +335,23 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		}
 
 		[TestMethod]
-		public void Translate_Quarantine_TimeDependentCapability_ExcludesCompatibleOverlaps()
+		public void Translate_Quarantine_TimeDependentCapability_CompleteCapacityWithoutResourceCapacities_ExcludesCompatibleOverlaps()
 		{
 			var (api, resources) = CreateContextWithResources(1, concurrency: 3);
 			var planApi = (MediaOpsPlanApi)api;
 			var resourceId = resources[0].CoreResourceId;
 			var capabilityId = Guid.NewGuid();
 			var coreResource = planApi.CoreHelpers.ResourceManagerHelper.GetResource(resourceId);
+			coreResource.Capacities.Clear();
 			coreResource.Capabilities.Add(new ResourceCapability(capabilityId) { IsTimeDynamic = true, Value = new Skyline.DataMiner.Net.Profiles.CapabilityParameterValue() });
 			planApi.CoreHelpers.ResourceManagerHelper.AddOrUpdateResources(coreResource);
 
 			var start = DateTime.UtcNow.AddHours(1);
 			var compatibleJobId = Guid.NewGuid();
 			var blockingJobId = Guid.NewGuid();
-			CreateStoredReservation(planApi, resourceId, start, 0, 10, compatibleJobId, capabilityId: capabilityId, capabilityValue: "A");
+			CreateStoredReservation(planApi, resourceId, start, 0, 10, compatibleJobId, capabilityId: capabilityId, capabilityValue: "A", usesCompleteCapacity: true);
 			CreateStoredReservation(planApi, resourceId, start, 10, 20, blockingJobId, capabilityId: capabilityId, capabilityValue: "B");
-			var updated = CreateStoredReservation(planApi, resourceId, start, 0, 5, Guid.NewGuid(), capabilityId: capabilityId, capabilityValue: "A");
+			var updated = CreateReservation(resourceId, start, 0, 5, Guid.NewGuid(), capabilityId: capabilityId, capabilityValue: "A");
 			var submitted = updated.NewTimeRange(new TimeRangeUtc(start, start.AddMinutes(20)));
 			var usage = CreateQuarantinedUsage(resourceId, updated.ID);
 			usage.QuarantineTriggers.Single().ReservationUpdateTrigger.NewTimeRange = submitted.TimeRange;
