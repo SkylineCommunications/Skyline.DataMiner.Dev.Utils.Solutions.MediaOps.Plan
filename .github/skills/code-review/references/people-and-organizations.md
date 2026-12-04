@@ -2,7 +2,7 @@
 
 Load for PNO-managed Plan resources/pools, ownership, bookability or changes affecting a PNO consumer contract. PNO is not a direct dependency in this repository's current package declarations. Do not load its full implementation for an unrelated resource change.
 
-Use [solution-map](solution-map.md#ownership-across-repositories) for aliases/source entry points and [GitHub source retrieval](github-source.md) to identify the relevant consumer release, its Plan dependency and release-matched implementation/tests.
+Use the [ownership map](solution-map.md#ownership-across-repositories) for the PNO DevPack's `main` and latest RC (currently `1.0.X`). For a released consumer, [verify its producing commit](github-source.md) and the Plan version it actually uses.
 
 ## Goal and ownership
 
@@ -13,7 +13,7 @@ PNO models people, organization/team memberships, skills/experience and operatio
 | Plan resource/pool contracts | Local `DevPack/API/{Objects,Repositories,Handlers}/ResourceStudio/`, usage validators and core/DOM mappings |
 | PNO entity rules | PNO DevPack `DevPack/API/{Objects,Repositories,Validators,Querying}/`, `Handlers/{People,Teams,Organizations,Skills,Roles,Experience,Categories}/` |
 | PNO -> Plan mapping | PNO DevPack `DevPack/API/Handlers/MediaOps/MediaOpsResourceHandler.cs` and `MediaOpsResourcePoolHandler.cs` |
-| PNO schema and installation | The PNO DevPack declares and installs `(slc)people_organizations`. The application's `DOM Setup` script calls it before the Plan installer. Plan's Workflow schema references PNO definitions but does not install them. |
+| PNO schema and installation | The main-line Plan solution's `DOM Setup` script calls the PNO DevPack before the Plan DevPack. The RC solution imports its packaged DOM definitions, including `(slc)people_organizations`, from `SLC-S-MediaOps/SetupContent/DOM/`. The Plan DevPack references PNO definitions but does not install them. |
 | PNO persistence/cache | PNO DevPack `DevPack/Storage/DOM/`, `DevPack/Cache/` |
 | Application scripts/read models | Plan solution `People and Organizations -*`, `PNO-*`, shared application code, People & Organizations app/GQI and scheduling owner/contact consumers |
 

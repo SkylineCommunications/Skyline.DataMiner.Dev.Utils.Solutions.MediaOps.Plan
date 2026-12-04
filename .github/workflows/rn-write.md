@@ -1,11 +1,9 @@
 ---
 description: |
-  Automated release note writer that runs when a pull request is ready for review or merged.
-  Reads the PR diff and any linked issues, then posts a plain-language release
-  note entry as a comment — written for a changelog audience rather than for
-  PR reviewers. The comment includes a machine-readable anchor so a downstream
-  publish workflow can push it to an external release note platform when a
-  publish-rn label is applied.
+  Proposes a plain-language release note from the PR diff and linked issues.
+  It runs when a PR from the same owner is marked ready for review, is merged,
+  or receives the rn-request label after merging. The PR comment includes a
+  machine-readable anchor for downstream publication.
 
 on:
   pull_request_target:

@@ -179,7 +179,7 @@ var settingsCalculator = ConfigurationStateCalculator.ForSettings(planApi, liveA
 var poolState = settingsCalculator.GetConfigurationState(pool.OrchestrationSettings);
 ```
 
-`Job`, `RecurringJob` and `JobNode`/`RecurringJobNode` also expose the last-calculated value directly through their `ConfigurationState` property (populated when the job/recurring job is created or updated), and `JobExposers.ConfigurationState` / `JobExposers.Nodes.ConfigurationState` let you query on it.
+Jobs, recurring jobs, and their nodes expose the last calculated value through `ConfigurationState`. It is stored when a job is created or updated, and when a recurring job is created. For jobs, query it with `JobExposers.ConfigurationState` or `JobExposers.Nodes.ConfigurationState`.
 
 ## Data References and Reference Resolution
 
@@ -266,8 +266,8 @@ A connection `A → B` is evaluated against the `After` rules of `A` and the `Be
 
 | Where | Behavior |
 | --- | --- |
-| Creating or updating a job, workflow or recurring job | A `Forbidden` connection that is **new or changed** in that save fails it with `JobNodeGraphForbiddenConnectionError`, `WorkflowNodeGraphForbiddenConnectionError` or `RecurringJobNodeGraphForbiddenConnectionError`. A connection is considered changed when one of its endpoints now references another object (for example after swapping a resource for one of another pool). |
-| Connections stored before the rules changed | Not blocked, so the object stays editable. `Jobs.Validate` reports them with `FlowRuleViolationJobValidationError` (`J701`); the error is cleared automatically by the save that resolves the connection. |
+| Creating or updating a job or workflow; creating a recurring job | A `Forbidden` connection that is **new or changed** in that save fails it with `JobNodeGraphForbiddenConnectionError`, `WorkflowNodeGraphForbiddenConnectionError` or `RecurringJobNodeGraphForbiddenConnectionError`. A connection is considered changed when one of its endpoints now references another object (for example after swapping a resource for one of another pool). |
+| Connections stored before the rules changed | These connections do not block otherwise permitted edits to jobs or workflows. `Jobs.Validate` reports them with `FlowRuleViolationJobValidationError` (`J701`); the error is cleared automatically by the save that resolves the connection. |
 | `Warning` connections | Never block a save; use `api.FlowRuleCollections.Evaluate(...)` to flag them in a UI. |
 
 ### Lifecycle and validation
@@ -418,13 +418,7 @@ var api = engine.GetMediaOpsPlanApi();
 api.SetLogger(new AutomationLogger(engine));
 ```
 
-The API can also be retrieved from an `IConnection`, `SLProtocol`, or `GQIDMS`; set the logger on the returned API instance:
-
-```csharp
-connection.GetMediaOpsPlanApi().SetLogger(logger);
-protocol.GetMediaOpsPlanApi().SetLogger(logger);
-dms.GetMediaOpsPlanApi().SetLogger(logger);
-```
+The same applies to clients obtained from an `IConnection`, `SLProtocol`, or `GQIDMS`. [Get the client for your context](Getting%20Started.md#obtaining-an-api-instance), set its logger, and use that instance for subsequent calls. A later call to `GetMediaOpsPlanApi()` creates a new client with its own logger.
 
 ### Automation Logger Example
 
@@ -511,6 +505,8 @@ Call `api.InstallDomModules()` explicitly on a client created by the DevPack to 
 Install `(slc)people_organizations` first through the People & Organizations DevPack's `InstallDomModules()` API. Workflow references definitions from that module, but the Plan DevPack does not install it.
 
 The DevPack declarations are authoritative. Removed fields and section links are retained as soft-deleted metadata. Each module's DOM Manager is reinitialized after reconciliation. Errors propagate and completed writes are not rolled back.
+
+Use the installer that matches the target's schema. The [2.0.X installer](https://github.com/SkylineCommunications/Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan/blob/2.0.X/Documentation/Advanced%20Topics.md#installing-the-dom-schema) does not declare Flow Rules and can soft-delete fields from a newer schema. This also applies when choosing a regression environment.
 
 This method does not deploy application scripts, seed fixtures, migrate instance data, or register the solution.
 
