@@ -8,6 +8,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.Apps.ManagerStore.Select;
+	using Skyline.DataMiner.Net.Exceptions;
 	using Skyline.DataMiner.Net.Messages;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Net.Profiles;
@@ -251,7 +252,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				}
 			}
 
-			AddConflictingReservationsFromStorage(unavailableResources.Values.Where(x => x.RequiresLookup).ToList());
+			try
+			{
+				AddConflictingReservationsFromStorage(unavailableResources.Values.Where(x => x.RequiresLookup).ToList());
+			}
+			catch (Exception ex) when (ex is DataMinerException || ex is TimeoutException)
+			{
+				planApi.Logger.Warning(this, $"Unable to enrich resource conflict details from Resource Manager reads. Conflicts reported by Resource Manager will still be returned. {ex}");
+			}
 
 			foreach (var unavailableResource in unavailableResources.Values)
 			{
@@ -363,14 +371,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		{
 			var requested = unavailableResource.SubmittedReservation;
 			var resourceId = unavailableResource.CoreResourceId;
-			int GetEffectiveConcurrencyCount(CoreReservation reservation) =>
+			long GetEffectiveConcurrencyCount(CoreReservation reservation) =>
 				reservation.ResourcesInReservationInstance
 					.Where(x => x.GUID == resourceId)
 					.Sum(x => x.ConcurrencyUsageType == ConcurrencyUsageType.None
-						? 0
+						? 0L
 						: x.ConcurrencyUsageType == ConcurrencyUsageType.All
-							? Math.Max(1, maxConcurrency)
-							: 1);
+							? (long)Math.Max(1, maxConcurrency)
+							: 1L);
 
 			var requestedCount = GetEffectiveConcurrencyCount(requested);
 			if (requestedCount <= 0)
@@ -388,19 +396,19 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 			var events = candidateUsages.SelectMany(x =>
 				new[] { (Time: Start(x.Reservation), Delta: x.Count), (Time: End(x.Reservation), Delta: -x.Count) })
-				.Concat(new[] { (Time: range.Start, Delta: 0), (Time: range.Stop, Delta: 0) })
+				.Concat(new[] { (Time: range.Start, Delta: 0L), (Time: range.Stop, Delta: 0L) })
 				.GroupBy(x => x.Time)
 				.Select(x => (Time: x.Key, Delta: x.Sum(y => y.Delta)))
 				.OrderBy(x => x.Time)
 				.ToList();
 			var eventIndices = events.Select((x, i) => (x.Time, Index: i)).ToDictionary(x => x.Time, x => x.Index);
 			// Prefix counts let each booking be checked for an overloaded interval without rescanning all usages.
-			var overloadedPrefix = new int[events.Count];
+			var overloadedPrefix = new long[events.Count];
 			var activeCount = requestedCount;
 			for (var i = 0; i < events.Count - 1; i++)
 			{
 				activeCount += events[i].Delta;
-				overloadedPrefix[i + 1] = overloadedPrefix[i] + (activeCount > Math.Max(1, maxConcurrency) ? 1 : 0);
+				overloadedPrefix[i + 1] = overloadedPrefix[i] + (activeCount > Math.Max(1, maxConcurrency) ? 1L : 0L);
 			}
 
 			return candidateUsages

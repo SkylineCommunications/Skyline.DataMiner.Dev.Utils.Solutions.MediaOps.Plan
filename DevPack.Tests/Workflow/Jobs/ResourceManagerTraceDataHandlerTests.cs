@@ -4,7 +4,9 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 	using System.Collections.Generic;
 	using System.Linq;
 
+	using Skyline.DataMiner.Net;
 	using Skyline.DataMiner.Net.Messages;
+	using Skyline.DataMiner.Net.Messages.ResourceManager;
 	using Skyline.DataMiner.Net.ResourceManager.Helpers;
 	using Skyline.DataMiner.Net.ResourceManager.Objects;
 	using Skyline.DataMiner.Net.ResponseErrorData;
@@ -14,7 +16,10 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 	using Skyline.DataMiner.Net.Time;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
+	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.Core;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation;
+
+	using RT_MediaOps.Plan.Simulation;
 
 	using ResourcePool = Skyline.DataMiner.Solutions.MediaOps.Plan.API.ResourcePool;
 	using PlanResource = Skyline.DataMiner.Solutions.MediaOps.Plan.API.Resource;
@@ -265,6 +270,58 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		}
 
 		[TestMethod]
+		public void Translate_Quarantine_EnrichmentReadFails_PreservesPayloadConflictAndSuccessfulBatchItems()
+		{
+			var dms = MediaOpsPlanSimulation.Create();
+			var connection = new CountingConnection(dms.CreateConnection());
+			var planApi = (MediaOpsPlanApi)connection.GetMediaOpsPlanApi();
+			var prefix = Guid.NewGuid();
+			var pool = planApi.ResourcePools.Create(new ResourcePool { Name = $"{prefix}_Pool" });
+			pool = planApi.ResourcePools.Complete(pool);
+			var firstResource = planApi.Resources.Create(new UnmanagedResource { Name = $"{prefix}_Resource0" }.AssignToPool(pool));
+			firstResource = planApi.Resources.Complete(firstResource);
+			var secondResource = planApi.Resources.Create(new UnmanagedResource { Name = $"{prefix}_Resource1" }.AssignToPool(pool));
+			secondResource = planApi.Resources.Complete(secondResource);
+
+			var start = DateTime.UtcNow.AddHours(1);
+			var refusedJobId = Guid.NewGuid();
+			var successfulJobId = Guid.NewGuid();
+			var conflictingJobId = Guid.NewGuid();
+			var refused = CreateReservation(firstResource.CoreResourceId, start, 0, 20, refusedJobId);
+			var successful = CreateReservation(secondResource.CoreResourceId, start, 0, 20, successfulJobId);
+			var conflicting = CreateReservation(firstResource.CoreResourceId, start, 0, 20, conflictingJobId);
+			var quarantinedReservation = CreateQuarantinedReservation(
+				conflicting.ID,
+				CreateQuarantinedUsage(firstResource.CoreResourceId, refused.ID));
+			quarantinedReservation.ReservationInstance = conflicting;
+			var traceData = new TraceData();
+			traceData.Add(CreateQuarantineError(quarantinedReservation));
+
+			var helper = new ResourceManagerHelper(_ => new ResourceManagerResponseMessage
+			{
+				Success = true,
+				ReservationInstances = new List<CoreReservation> { successful },
+				TraceData = traceData,
+			});
+			connection.FailNextMessageWhen = message => message.GetType().ToString().IndexOf(
+				typeof(CoreReservation).Name,
+				StringComparison.OrdinalIgnoreCase) >= 0;
+
+			var succeeded = helper.TryCreateOrUpdateReservationInstancesInBatches(
+				new[] { refused, successful },
+				out var result,
+				traceDataHandlerFactory: (submitted, persisted) => new ResourceManagerTraceDataHandler(planApi, submitted, persisted));
+
+			Assert.IsTrue(connection.FailureTriggered, "Expected the reservation-enrichment read to fail.");
+			Assert.IsFalse(succeeded, "Expected the refused reservation to keep the batch unsuccessful.");
+			CollectionAssert.AreEquivalent(new[] { successful.ID }, result.SuccessfulIds.ToArray(), "Expected the successful reservation to remain in the batch result.");
+			CollectionAssert.AreEquivalent(new[] { refused.ID }, result.UnsuccessfulIds.ToArray(), "Expected only the refused reservation to remain unsuccessful.");
+
+			var notAvailable = result.TraceDataPerItem[refused.ID].ErrorData.OfType<JobResourceNotAvailableError>().Single();
+			CollectionAssert.AreEqual(new[] { conflictingJobId }, notAvailable.ConflictingJobIds.ToArray(), "Expected the payload's known conflict to survive the failed enrichment read.");
+		}
+
+		[TestMethod]
 		public void UpdateJob_IdOnlyTrigger_ReportsAllConcurrencyContributors()
 		{
 			var api = MediaOpsPlanSimulation.Create().CreateConnection().GetMediaOpsPlanApi();
@@ -397,6 +454,26 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			var blockingJobId = Guid.NewGuid();
 			CreateStoredReservation(planApi, resourceId, start, 0, 20, blockingJobId);
 			var updated = CreateReservation(resourceId, start, 0, 20, Guid.NewGuid(), concurrencyUsageType: ConcurrencyUsageType.All);
+			var error = CreateQuarantineError(CreateQuarantinedReservation(
+				updated.ID,
+				CreateQuarantinedUsage(resourceId, updated.ID)));
+
+			var result = new ResourceManagerTraceDataHandler(planApi, new[] { updated }).Translate(new[] { error });
+
+			var notAvailable = result[updated.ID].ErrorData.OfType<JobResourceNotAvailableError>().Single();
+			CollectionAssert.AreEqual(new[] { blockingJobId }, notAvailable.ConflictingJobIds.ToArray());
+		}
+
+		[TestMethod]
+		public void Translate_Quarantine_Concurrency_MaximumCapacityDoesNotOverflow()
+		{
+			var (api, resources) = CreateContextWithResources(1, concurrency: int.MaxValue);
+			var planApi = (MediaOpsPlanApi)api;
+			var resourceId = resources[0].CoreResourceId;
+			var start = DateTime.UtcNow.AddHours(1);
+			var blockingJobId = Guid.NewGuid();
+			CreateStoredReservation(planApi, resourceId, start, 0, 20, blockingJobId, concurrencyUsageType: ConcurrencyUsageType.All);
+			var updated = CreateReservation(resourceId, start, 0, 20, Guid.NewGuid());
 			var error = CreateQuarantineError(CreateQuarantinedReservation(
 				updated.ID,
 				CreateQuarantinedUsage(resourceId, updated.ID)));
