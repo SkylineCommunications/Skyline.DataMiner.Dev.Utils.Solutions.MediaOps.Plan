@@ -48,6 +48,10 @@ namespace RT_MediaOps.Plan.Simulation
 		/// </summary>
 		internal bool FailNextConfigurationRead { get; set; }
 
+		internal Func<DMSMessage, bool> FailNextMessageWhen { get; set; }
+
+		internal bool FailureTriggered { get; private set; }
+
 		internal void Reset()
 		{
 			Interlocked.Exchange(ref configurationReads, 0);
@@ -56,6 +60,13 @@ namespace RT_MediaOps.Plan.Simulation
 
 		private void Count(DMSMessage message)
 		{
+			if (FailNextMessageWhen != null && FailNextMessageWhen(message))
+			{
+				FailNextMessageWhen = null;
+				FailureTriggered = true;
+				throw new TimeoutException("Simulated failure of a selected message.");
+			}
+
 			switch (message)
 			{
 				case ManagerStoreReadRequest<DomInstance> read when IsConfigurationFilter(read.Query?.Filter?.ToString()):
