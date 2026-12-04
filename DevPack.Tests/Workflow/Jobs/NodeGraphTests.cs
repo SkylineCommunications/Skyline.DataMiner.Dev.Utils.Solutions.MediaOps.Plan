@@ -1473,18 +1473,72 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			{
 				CollectionAssert.AreEquivalent(new[] { jobB.Id, jobC.Id }, ex.Result.UnsuccessfulIds.ToArray(), "Expected both jobs to fail.");
 
-				AssertResourceNotAvailable(ex, jobB.Id, resourceA.Id);
-				AssertResourceNotAvailable(ex, jobC.Id, resourceB.Id);
+				AssertResourceNotAvailable(ex, jobB.Id, resourceA.Id, jobA.Id);
+				AssertResourceNotAvailable(ex, jobC.Id, resourceB.Id, jobA.Id);
 			}
 		}
 
-		private static void AssertResourceNotAvailable(MediaOpsBulkException<Guid> ex, Guid jobId, Guid resourceId)
+		// Extending a job into a later job that uses the same resource is how operators typically run into a conflict.
+		[TestMethod]
+		public void NodeGraph_UpdateJob_ExtendIntoJobUsingSameResource_ReportsConflictingJob()
+		{
+			var prefix = Guid.NewGuid();
+			var currentTime = DateTime.UtcNow.RoundToNextSecond();
+
+			var pool = objectCreator.CreateResourcePool(new ResourcePool { Name = $"{prefix}_Pool" });
+			pool = TestContext.Api.ResourcePools.Complete(pool);
+
+			var resource = new UnmanagedResource { Name = $"{prefix}_Resource" }.AssignToPool(pool);
+			resource = objectCreator.CreateResource(resource);
+			resource = TestContext.Api.Resources.Complete(resource);
+
+			var jobToExtend = objectCreator.CreateJob(new Job
+			{
+				Name = $"{prefix}_JobToExtend",
+				Start = currentTime.AddMinutes(5),
+				End = currentTime.AddMinutes(15),
+				PreRollStart = currentTime.AddMinutes(5),
+				PostRollEnd = currentTime.AddMinutes(15),
+			});
+			jobToExtend = TestContext.Api.Jobs.SaveAsTentative(jobToExtend);
+			jobToExtend.NodeGraph.Add(new JobResourceNode(pool, resource));
+			jobToExtend = TestContext.Api.Jobs.Update(jobToExtend);
+
+			var laterJob = objectCreator.CreateJob(new Job
+			{
+				Name = $"{prefix}_LaterJob",
+				Start = currentTime.AddMinutes(20),
+				End = currentTime.AddMinutes(30),
+				PreRollStart = currentTime.AddMinutes(20),
+				PostRollEnd = currentTime.AddMinutes(30),
+			});
+			laterJob = TestContext.Api.Jobs.SaveAsTentative(laterJob);
+			laterJob.NodeGraph.Add(new JobResourceNode(pool, resource));
+			laterJob = TestContext.Api.Jobs.Update(laterJob);
+
+			jobToExtend.End = currentTime.AddMinutes(25);
+			jobToExtend.PostRollEnd = currentTime.AddMinutes(25);
+
+			var ex = Assert.ThrowsException<MediaOpsException>(() => TestContext.Api.Jobs.Update(jobToExtend));
+
+			var error = ex.TraceData.ErrorData.OfType<JobResourceNotAvailableError>().Single();
+			Assert.AreEqual(jobToExtend.Id, error.Id, "Expected the error to report the job that cannot be extended.");
+			Assert.AreEqual(resource.Id, error.ResourceId, "Expected the error to report the unavailable resource.");
+			CollectionAssert.AreEqual(new[] { laterJob.Id }, error.ConflictingJobIds.ToArray(), "Expected the error to report the job that uses the resource.");
+			Assert.AreEqual(
+				$"Resource '{resource.Name}' is not available during the requested time range. It is already in use by 1 other booking(s).",
+				ex.Message,
+				"Expected the exception message to describe the conflict.");
+		}
+
+		private static void AssertResourceNotAvailable(MediaOpsBulkException<Guid> ex, Guid jobId, Guid resourceId, Guid conflictingJobId)
 		{
 			Assert.IsTrue(ex.Result.TraceDataPerItem.TryGetValue(jobId, out var traceData), $"Expected trace data for job {jobId}.");
 
 			var error = traceData.ErrorData.OfType<JobResourceNotAvailableError>().Single();
 			Assert.AreEqual(jobId, error.Id, "Expected the error to report the job that cannot be updated.");
 			Assert.AreEqual(resourceId, error.ResourceId, "Expected the error to report the unavailable resource of that job.");
+			CollectionAssert.AreEqual(new[] { conflictingJobId }, error.ConflictingJobIds.ToArray(), "Expected the error to report the job that already uses the resource.");
 		}
 
 		[TestMethod]
