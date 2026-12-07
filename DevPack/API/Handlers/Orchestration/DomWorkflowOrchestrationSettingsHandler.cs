@@ -139,16 +139,12 @@
 		{
 			try
 			{
-				var instances = planApi.DomHelpers.SlcWorkflowHelper.GetConfigurations(ids).Select(x => x.ToInstance()).ToList();
-				if (instances.Count == 0)
-				{
-					return;
-				}
+				DeleteDomWorkflowInstances(planApi.DomHelpers.SlcWorkflowHelper.GetConfigurations(ids).ToList());
 
-				planApi.DomHelpers.SlcWorkflowHelper.DomHelper.DomInstances.TryDeleteInBatches(instances, out var domResult);
-				foreach (var id in domResult.UnsuccessfulIds)
+				foreach (var id in UnsuccessfulItems)
 				{
-					planApi.Logger.Error(this, "Failed to remove orchestration settings that are no longer referenced", [id.Id]);
+					var details = TraceDataPerItem.TryGetValue(id, out var traceData) ? $": {traceData}" : String.Empty;
+					planApi.Logger.Error(this, $"Failed to remove orchestration settings that are no longer referenced{details}", [id]);
 				}
 			}
 			catch (Exception ex)
