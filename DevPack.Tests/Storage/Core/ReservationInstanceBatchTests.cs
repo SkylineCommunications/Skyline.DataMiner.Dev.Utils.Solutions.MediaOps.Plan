@@ -10,6 +10,7 @@ namespace RT_MediaOps.Plan.Storage.Core
 	using Skyline.DataMiner.Net.ResourceManager.Helpers;
 	using Skyline.DataMiner.Net.ResourceManager.Objects;
 	using Skyline.DataMiner.Net.ResponseErrorData;
+	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.Core;
 
 	/// <summary>
@@ -90,6 +91,36 @@ namespace RT_MediaOps.Plan.Storage.Core
 			Assert.IsFalse(success, "Expected the operation to fail when one of the reservations was not persisted.");
 CollectionAssert.AreEquivalent(new[] { refusedReservation.ID }, result.UnsuccessfulIds.ToArray(), "Expected only the refused reservation to be reported as unsuccessful.");
 			CollectionAssert.AreEquivalent(new[] { persistedReservation.ID }, result.SuccessfulIds.ToArray(), "Expected the persisted reservation to be reported as successful.");
+		}
+
+		[TestMethod]
+		public void TryCreateOrUpdateReservationInstances_TranslatorReceivesOnlyCurrentBatch()
+		{
+			var reservations = Enumerable.Range(0, 101).Select(_ => CreateReservation()).ToArray();
+			var batches = new List<(Guid[] Requested, Guid[] Persisted)>();
+			var helper = CreateHelper(message => CreateResponse(
+				message.ResourceManagerObjects.Take(1),
+				CreateQuarantineTraceData(Guid.NewGuid())));
+
+			helper.TryCreateOrUpdateReservationInstancesInBatches(reservations, out _, traceDataHandlerFactory: (requested, persisted) =>
+			{
+				batches.Add((requested.Select(x => x.ID).ToArray(), persisted.Select(x => x.ID).ToArray()));
+				return new EmptyTraceDataHandler();
+			});
+
+			Assert.AreEqual(2, batches.Count);
+			CollectionAssert.AreEquivalent(reservations.Take(100).Select(x => x.ID).ToArray(), batches[0].Requested);
+			CollectionAssert.AreEquivalent(reservations.Skip(100).Select(x => x.ID).ToArray(), batches[1].Requested);
+			CollectionAssert.AreEquivalent(new[] { reservations[0].ID }, batches[0].Persisted);
+			CollectionAssert.AreEquivalent(new[] { reservations[100].ID }, batches[1].Persisted);
+		}
+
+		private sealed class EmptyTraceDataHandler : ITraceDataHandler<ResourceManagerErrorData>
+		{
+			public IReadOnlyDictionary<Guid, MediaOpsTraceData> Translate(ICollection<ResourceManagerErrorData> coreErrorData)
+			{
+				return new Dictionary<Guid, MediaOpsTraceData>();
+			}
 		}
 
 		private static ResourceManagerHelper CreateHelper(Func<SetReservationInstanceMessage, ResourceManagerResponseMessage> handler)
