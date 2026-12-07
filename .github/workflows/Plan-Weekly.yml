@@ -1,0 +1,90 @@
+name: Plan Weekly
+
+on:
+  schedule:
+    - cron: '0 1 * * 0'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  rt_source:
+    name: Pin RT source
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      TARGET_ENV: MediaOps RT
+    outputs: &source_outputs
+      branch: ${{ steps.source.outputs.branch }}
+      sha: ${{ steps.source.outputs.sha }}
+    steps: &source_steps
+      - &checkout_scripts
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/weekly_regression.py source
+
+  rc_source:
+    name: Pin RC source
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      TARGET_ENV: MediaOps RC
+    outputs: *source_outputs
+    steps: *source_steps
+
+  rt_qaops:
+    name: RT / QAOps
+    needs: rt_source
+    uses: ./.github/workflows/Plan-Weekly-Case.yml
+    with:
+      target: MediaOps RT
+      backend: qaops
+      branch: ${{ needs.rt_source.outputs.branch }}
+      sha: ${{ needs.rt_source.outputs.sha }}
+
+  rt_legacy:
+    name: RT / Legacy
+    needs: [rt_source, rt_qaops]
+    if: ${{ !cancelled() && needs.rt_source.result == 'success' }}
+    uses: ./.github/workflows/Plan-Weekly-Case.yml
+    with:
+      target: MediaOps RT
+      backend: legacy
+      branch: ${{ needs.rt_source.outputs.branch }}
+      sha: ${{ needs.rt_source.outputs.sha }}
+
+  rc_qaops:
+    name: RC / QAOps
+    needs: rc_source
+    uses: ./.github/workflows/Plan-Weekly-Case.yml
+    with:
+      target: MediaOps RC
+      backend: qaops
+      branch: ${{ needs.rc_source.outputs.branch }}
+      sha: ${{ needs.rc_source.outputs.sha }}
+
+  results:
+    name: Weekly regression results
+    needs: [rt_source, rt_qaops, rt_legacy, rc_source, rc_qaops]
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - *checkout_scripts
+      - name: Require each expected regression result
+        env:
+          CASES: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/weekly_regression.py summary
