@@ -81,6 +81,25 @@
 			return !result.HasFailures;
 		}
 
+		/// <summary>
+		/// Removes stored orchestration settings that their owner stopped referencing when it was saved.
+		/// </summary>
+		/// <remarks>
+		/// A failure is only logged. The owner was already saved without the reference, so settings that could not be
+		/// removed are merely left behind unused.
+		/// </remarks>
+		/// <param name="planApi">The API used to remove the settings.</param>
+		/// <param name="ids">The IDs of the settings to remove.</param>
+		internal static void RemoveUnreferenced(MediaOpsPlanApi planApi, ICollection<Guid> ids)
+		{
+			if (ids == null || ids.Count == 0)
+			{
+				return;
+			}
+
+			new DomWorkflowOrchestrationSettingsHandler(planApi).RemoveUnreferenced(ids);
+		}
+
 		protected override void CreateOrUpdateDomInstances(ICollection<WorkflowOrchestrationSettings> apiOrchestrationSettings)
 		{
 			if (apiOrchestrationSettings.Any(x => !IsValid(x)))
@@ -114,6 +133,28 @@
 			}
 
 			DeleteDomWorkflowInstances(apiOrchestrationSettings.Select(x => x.OriginalInstance).ToList());
+		}
+
+		private void RemoveUnreferenced(ICollection<Guid> ids)
+		{
+			try
+			{
+				var instances = planApi.DomHelpers.SlcWorkflowHelper.GetConfigurations(ids).Select(x => x.ToInstance()).ToList();
+				if (instances.Count == 0)
+				{
+					return;
+				}
+
+				planApi.DomHelpers.SlcWorkflowHelper.DomHelper.DomInstances.TryDeleteInBatches(instances, out var domResult);
+				foreach (var id in domResult.UnsuccessfulIds)
+				{
+					planApi.Logger.Error(this, "Failed to remove orchestration settings that are no longer referenced", [id.Id]);
+				}
+			}
+			catch (Exception ex)
+			{
+				planApi.Logger.Error(this, $"Failed to remove orchestration settings that are no longer referenced: {ex}", ids.Cast<object>().ToArray());
+			}
 		}
 
 		private void PersistUnits(ICollection<ICollection<WorkflowOrchestrationSettings>> units)

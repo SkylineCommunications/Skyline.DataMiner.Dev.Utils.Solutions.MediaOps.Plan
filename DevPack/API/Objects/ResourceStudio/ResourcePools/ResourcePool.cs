@@ -331,7 +331,7 @@
 			updatedInstance.ResourcePoolOther.IconImage = IconImage;
 			updatedInstance.ResourcePoolOther.URL = Url;
 
-			updatedInstance.ConfigurationInfo.PoolConfiguration = orchestrationSettingsHolder.Id;
+			updatedInstance.ConfigurationInfo.PoolConfiguration = orchestrationSettingsHolder.ReferenceId;
 			updatedInstance.ConfigurationInfo.FlowRules = FlowRules.Id;
 
 			// Setting to null will not create a DOM section in storage.

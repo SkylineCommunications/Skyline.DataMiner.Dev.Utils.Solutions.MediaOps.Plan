@@ -36,6 +36,8 @@
 
 		private readonly Dictionary<Guid, List<OrchestrationSettings>> orchestrationSettingsByJobId = new Dictionary<Guid, List<OrchestrationSettings>>();
 
+		private readonly OrchestrationSettingsReferences settingsReferences = new OrchestrationSettingsReferences();
+
 		private Dictionary<Guid, Resource> resourcesById = new Dictionary<Guid, Resource>();
 
 		private Dictionary<Guid, ResourcePool> resourcePoolsById = new Dictionary<Guid, ResourcePool>();
@@ -371,6 +373,12 @@
 			var storedJobsById = ValidateStoredStateForUpdateAction(apiJobs.Except(toCreate).ToList());
 			var toUpdate = apiJobs.Except(toCreate).Where(IsValid).ToList();
 
+			// The change handling merges into the stored jobs, so the settings they reference are remembered first.
+			foreach (var storedJob in storedJobsById.Values)
+			{
+				settingsReferences.CaptureStored(storedJob.ID.Id, OrchestrationSettingsReferences.GetIds(storedJob));
+			}
+
 			var changeResults = GetJobsWithChanges(toUpdate, storedJobsById);
 
 			// A single wrapper per merged instance, shared by the timing re-validation and the error re-validation
@@ -464,6 +472,8 @@
 
 			CreateOrUpdateDomJobs(domJobsToPersist);
 
+			RemoveUnreferencedOrchestrationSettings(domJobsToPersist);
+
 			// Register the category items only after the job DOM instances are persisted so the Categories app is not
 			// left with items pointing to jobs that failed to be created or updated.
 			CreateOrUpdateCategoryItems(apiJobs.Where(IsValid).ToList());
@@ -474,6 +484,18 @@
 				.Where(x => !linkOnlyJobIds.Contains(x.ID.Id))
 				.Select(x => new Job(planApi, x))
 				.ToList());
+		}
+
+		// Runs after the jobs are written, so settings are only removed once nothing references them anymore. A node that
+		// was removed from or swapped out of a running job is kept in its graph as history, so it keeps its settings.
+		private void RemoveUnreferencedOrchestrationSettings(ICollection<DomJob> savedDomJobs)
+		{
+			var idsToRemove = savedDomJobs
+				.Where(x => SuccessfulIds.Contains(x.ID.Id))
+				.SelectMany(x => settingsReferences.GetNoLongerReferenced(x.ID.Id, OrchestrationSettingsReferences.GetIds(x)))
+				.ToList();
+
+			DomWorkflowOrchestrationSettingsHandler.RemoveUnreferenced(planApi, idsToRemove);
 		}
 
 		private void ClearResolvedValidationErrors(ICollection<Job> jobs)
@@ -682,16 +704,14 @@
 			List<OrchestrationSettings> orchestrationSettings,
 			Dictionary<Guid, (ReferenceResolver Resolver, string OwningNodeId, bool ReportErrors)> referenceTargets)
 		{
-			jobIdByOrchestrationSettingsId[job.OrchestrationSettings.Id] = job.Id;
-			orchestrationSettings.Add(job.OrchestrationSettings);
+			// Settings that are not configured are not stored; the job or node is saved without a reference to them.
+			var configuredSettings = EnumerateOrchestrationSettings(job).Where(x => x.Settings.IsConfigured).ToList();
+			var jobOrchestrationSettings = configuredSettings.Select(x => x.Settings).ToList();
 
-			var jobOrchestrationSettings = new List<OrchestrationSettings> { job.OrchestrationSettings };
-
-			foreach (var node in job.NodeGraph.Nodes)
+			foreach (var settings in jobOrchestrationSettings)
 			{
-				jobIdByOrchestrationSettingsId[node.OrchestrationSettings.Id] = job.Id;
-				orchestrationSettings.Add(node.OrchestrationSettings);
-				jobOrchestrationSettings.Add(node.OrchestrationSettings);
+				jobIdByOrchestrationSettingsId[settings.Id] = job.Id;
+				orchestrationSettings.Add(settings);
 			}
 
 			orchestrationSettingsByJobId[job.Id] = jobOrchestrationSettings;
@@ -704,11 +724,9 @@
 			}
 
 			var resolver = new JobReferenceResolver(planApi, job, referenceDefinitions);
-			referenceTargets[job.OrchestrationSettings.Id] = (resolver, null, true);
-
-			foreach (var node in job.NodeGraph.Nodes)
+			foreach (var (settings, owningNodeId) in configuredSettings)
 			{
-				referenceTargets[node.OrchestrationSettings.Id] = (resolver, node.Id, true);
+				referenceTargets[settings.Id] = (resolver, owningNodeId, true);
 			}
 
 			return jobOrchestrationSettings;
@@ -4606,11 +4624,17 @@
 		}
 
 		// The orchestration settings are rewritten on every save, so the DOM diff cannot say whether they really
-		// changed. Their own change tracking is used instead. Settings that were never persisted always count as
-		// changed, because HasChanges reports false for a new object.
+		// changed. Their own change tracking is used instead. Configured settings that were never persisted always count
+		// as changed, because HasChanges reports false for a new object. Settings that are not configured and were never
+		// persisted hold nothing and are not stored, so they count as unchanged.
 		private static bool IsOrchestrationUnchanged(OrchestrationSettings settings)
 		{
-			return settings != null && !settings.IsNew && !settings.HasChanges;
+			if (settings == null)
+			{
+				return false;
+			}
+
+			return settings.IsNew ? !settings.IsConfigured : !settings.HasChanges;
 		}
 
 		// The core reservation only mirrors the job's name, timings and nodes. A change is reservation-impacting when

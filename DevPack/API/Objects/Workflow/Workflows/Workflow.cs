@@ -445,7 +445,7 @@
 			updatedInstance.WorkflowInfo.WorkflowNotes = Notes;
 			updatedInstance.WorkflowInfo.JobType = !string.IsNullOrEmpty(JobTypeCategoryId) ? JobTypeCategoryId : null;
 
-			updatedInstance.WorkflowExecution.WorkflowConfiguration = orchestrationSettingsHolder.Id;
+			updatedInstance.WorkflowExecution.WorkflowConfiguration = orchestrationSettingsHolder.ReferenceId;
 
 			updatedInstance.WorkflowInfo.Priority = EnumExtensions.MapEnum<WorkflowPriority, StorageWorkflow.SlcWorkflowIds.Enums.Priority>(Priority);
 
