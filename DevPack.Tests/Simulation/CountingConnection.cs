@@ -108,6 +108,10 @@
 		/// </summary>
 		internal bool FailNextConfigurationRead { get; set; }
 
+		internal Func<DMSMessage, bool> FailNextMessageWhen { get; set; }
+
+		internal bool FailureTriggered { get; private set; }
+
 		internal void Reset()
 		{
 			Interlocked.Exchange(ref configurationReads, 0);
@@ -128,6 +132,13 @@
 		private void Count(DMSMessage message)
 		{
 			CountDomRead(message);
+
+			if (FailNextMessageWhen != null && FailNextMessageWhen(message))
+			{
+				FailNextMessageWhen = null;
+				FailureTriggered = true;
+				throw new TimeoutException("Simulated failure of a selected message.");
+			}
 
 			switch (message)
 			{

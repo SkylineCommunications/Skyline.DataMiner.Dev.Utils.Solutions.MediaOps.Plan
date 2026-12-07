@@ -68,6 +68,23 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			return api.Jobs.Confirm(tentativeJob);
 		}
 
+		private static Job CreateConfirmedJob(IMediaOpsPlanApi api, ResourcePool pool, PlanResource resource, DateTime start, DateTime end)
+		{
+			var prefix = Guid.NewGuid();
+			var job = new Job
+			{
+				Name = $"{prefix}_Job",
+				Start = start,
+				End = end,
+				PreRollStart = start,
+				PostRollEnd = end,
+			};
+
+			job.NodeGraph.Add(new JobResourceNode(pool, resource));
+			var tentativeJob = api.Jobs.SaveAsTentative(api.Jobs.Create(job));
+			return api.Jobs.Confirm(tentativeJob);
+		}
+
 		private static Job CreateRunningJob(IMediaOpsPlanApi api, ResourceManagerHelper resourceManagerHelper, bool withPostRoll)
 		{
 			var prefix = Guid.NewGuid();
@@ -131,6 +148,45 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			Assert.IsTrue(
 				exception.TraceData.ErrorData.OfType<JobInvalidPostRollError>().Any(),
 				"Expected a JobInvalidPostRollError when the new post-roll end time lies within the guard time.");
+		}
+
+		[TestMethod]
+		public void Start_ReservationBoundaryConflict_ReportsResourceConflictForJob()
+		{
+			var (api, _) = CreateContext();
+			var (pool, resource) = CreatePoolAndResource(api, Guid.NewGuid());
+			var origin = DateTime.UtcNow.RoundToNextSecond().AddMinutes(1);
+			var blockingJob = CreateConfirmedJob(api, pool, resource, origin.AddMinutes(2), origin.AddMinutes(8));
+			var startingJob = CreateConfirmedJob(api, pool, resource, origin.AddMinutes(10), origin.AddMinutes(20));
+
+			var exception = Assert.ThrowsException<MediaOpsException>(() => api.Jobs.Start(startingJob));
+
+			var notAvailable = exception.TraceData.ErrorData.OfType<JobResourceNotAvailableError>().Single();
+			Assert.AreEqual(startingJob.Id, notAvailable.Id, "Expected the translated boundary conflict to be associated with the starting job.");
+			CollectionAssert.AreEqual(new[] { blockingJob.Id }, notAvailable.ConflictingJobIds.ToArray(), "Expected the overlapping job to be identified.");
+		}
+
+		[TestMethod]
+		public void Stop_ExtendingPostRollIntoAnotherReservation_ReportsResourceConflictForJob()
+		{
+			var (api, resourceManagerHelper) = CreateContext();
+			var (pool, resource) = CreatePoolAndResource(api, Guid.NewGuid());
+			var origin = DateTime.UtcNow.RoundToNextSecond().AddMinutes(1);
+			var confirmedJob = CreateConfirmedJob(api, pool, resource, origin.AddMinutes(10), origin.AddMinutes(20));
+			var startedJob = api.Jobs.Start(confirmedJob);
+			var reservation = resourceManagerHelper.GetReservationInstances(
+				ReservationInstanceExposers.Properties.StringField("Job ID").Equal(Convert.ToString(startedJob.Id))).Single();
+			reservation.Status = ReservationStatus.Ongoing;
+			resourceManagerHelper.AddOrUpdateReservationInstances(reservation);
+			var runningJob = api.Jobs.TransitionToRunning(startedJob);
+			var blockingJob = CreateConfirmedJob(api, pool, resource, origin.AddMinutes(25), origin.AddMinutes(35));
+
+			var options = new JobStopOptions { NewPostRollEnd = origin.AddMinutes(30) };
+			var exception = Assert.ThrowsException<MediaOpsException>(() => api.Jobs.Stop(runningJob, options));
+
+			var notAvailable = exception.TraceData.ErrorData.OfType<JobResourceNotAvailableError>().Single();
+			Assert.AreEqual(runningJob.Id, notAvailable.Id, "Expected the translated boundary conflict to be associated with the stopping job.");
+			CollectionAssert.AreEqual(new[] { blockingJob.Id }, notAvailable.ConflictingJobIds.ToArray(), "Expected the overlapping job to be identified.");
 		}
 
 		[TestMethod]

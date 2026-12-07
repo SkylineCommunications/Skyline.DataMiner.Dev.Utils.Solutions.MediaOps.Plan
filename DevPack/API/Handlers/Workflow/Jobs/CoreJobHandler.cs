@@ -302,7 +302,7 @@
 				return outcomes;
 			}
 
-			planApi.CoreHelpers.ResourceManagerHelper.TryCreateOrUpdateReservationInstancesInBatches(reservationsToCreateOrUpdate, out var result, traceDataHandler: new ResourceManagerTraceDataHandler(planApi), newReservationIds: newReservationIds);
+			planApi.CoreHelpers.ResourceManagerHelper.TryCreateOrUpdateReservationInstancesInBatches(reservationsToCreateOrUpdate, out var result, traceDataHandlerFactory: (submitted, persisted) => new ResourceManagerTraceDataHandler(planApi, submitted, persisted), newReservationIds: newReservationIds);
 
 			foreach (var id in result.UnsuccessfulIds)
 			{
@@ -483,7 +483,10 @@
 				return reservationTimeByJobId;
 			}
 
-			planApi.CoreHelpers.ResourceManagerHelper.TryCreateOrUpdateReservationInstancesInBatches(toUpdate, out var result);
+			planApi.CoreHelpers.ResourceManagerHelper.TryCreateOrUpdateReservationInstancesInBatches(
+				toUpdate,
+				out var result,
+				traceDataHandlerFactory: (submitted, persisted) => new ResourceManagerTraceDataHandler(planApi, submitted, persisted));
 
 			ReportReservationFailures(result, domJobsByReservationId);
 			ReportReservationSuccesses(result, domJobsByReservationId, getPersistedTime, reservationTimeByJobId);
@@ -536,6 +539,7 @@
 
 				if (result.TraceDataPerItem.TryGetValue(id, out var traceData))
 				{
+					StampJobId(traceData, domJob.ID.Id);
 					PassTraceData(domJob.ID.Id, traceData);
 				}
 			}
