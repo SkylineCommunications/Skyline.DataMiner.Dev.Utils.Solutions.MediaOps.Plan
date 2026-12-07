@@ -1,7 +1,6 @@
 namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 {
 	using System.Collections.Generic;
-	using System.Linq;
 
 	/// <summary>
 	/// Generic helper that copies an <see cref="OrchestrationSettings"/> instance into another one
@@ -27,7 +26,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	{
 		/// <summary>
 		/// Copies all settings from <paramref name="source"/> into <paramref name="destination"/> and retargets
-		/// every embedded <see cref="DataReference"/> using <paramref name="nodeIdMap"/>.
+		/// every embedded <see cref="DataReference"/> using <paramref name="nodeIdMap"/>. Whether the settings are
+		/// configured is copied as well, so a source without settings of its own yields a destination without any.
 		/// </summary>
 		/// <param name="source">The orchestration settings to copy from. May be <see langword="null"/>, in which case nothing happens.</param>
 		/// <param name="destination">The orchestration settings to copy into. May be <see langword="null"/>, in which case nothing happens.</param>
@@ -39,10 +39,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				return;
 			}
 
-			destination.SetCapabilities(source.Capabilities.Select(x => x.Clone()));
-			destination.SetCapacities(source.Capacities.Select(x => x.Clone()));
-			destination.SetConfigurations(source.Configurations.Select(x => x.Clone()));
-			destination.SetOrchestrationEvents(source.OrchestrationEvents.Select(x => x.Clone()));
+			destination.CopyFrom(source);
 
 			RetargetReferences(destination, nodeIdMap);
 		}
