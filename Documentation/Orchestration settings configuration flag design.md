@@ -112,4 +112,4 @@ An application that still writes with an older DevPack version does not know the
 
 - After removing settings, continue with the object returned by `Update`. An object that was saved before still refers to the removed settings, so configuring that object again and saving it does not store them reliably.
 - Settings instances that earlier versions left behind for removed nodes are not cleaned up.
-- A filter on the job-level settings only finds jobs that have settings. A job without settings is not matched by a negated filter on capabilities, capacities or configurations.
+- A negated filter on job-level capabilities, capacities or configurations only matches jobs whose stored settings hold parameter values. A job without settings is left out, just like a job with an empty configuration. Before this change an untouched job was stored with an empty configuration, so the results of these filters do not change.

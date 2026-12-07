@@ -12,6 +12,7 @@ namespace RT_MediaOps.Plan.Workflow
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Net.ResourceManager.Objects;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
+	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcResource_Studio;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcWorkflow;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation;
@@ -180,6 +181,94 @@ namespace RT_MediaOps.Plan.Workflow
 			Assert.AreEqual(0, setup.GetStoredConfigurationIds(owner).Count, "The stored configuration was not removed.");
 			Assert.IsTrue(Setup.SettingsOf(updated).All(x => !x.IsConfigured));
 			Assert.IsTrue(Setup.SettingsOf(setup.Read(created)).All(x => !x.IsConfigured), "The owner still references a configuration.");
+		}
+
+		[DataTestMethod]
+		[DataRow(Owner.Workflow)]
+		[DataRow(Owner.Job)]
+		[DataRow(Owner.ResourcePool)]
+		public void Update_OnlyWhetherTheSettingsAreConfiguredChanges_StoresAndRemovesAnEmptyConfiguration(Owner owner)
+		{
+			var setup = new Setup();
+			var created = setup.Create(setup.New(owner));
+
+			var read = setup.Read(created);
+			foreach (var settings in Setup.SettingsOf(read))
+			{
+				settings.IsConfigured = true;
+			}
+
+			Assert.IsTrue(Setup.HasChanges(read), "Configuring settings without values is not tracked on the owner.");
+			setup.Update(read);
+
+			var configured = Setup.SettingsOf(setup.Read(created));
+			Assert.IsTrue(configured.All(x => x.IsConfigured), "The empty configuration was not stored.");
+			CollectionAssert.AreEquivalent(configured.Select(x => x.Id).ToList(), setup.GetStoredConfigurationIds(owner).ToList());
+
+			var reread = setup.Read(created);
+			foreach (var settings in Setup.SettingsOf(reread))
+			{
+				settings.IsConfigured = false;
+			}
+
+			Assert.IsTrue(Setup.HasChanges(reread), "Removing an empty configuration is not tracked on the owner.");
+			setup.Update(reread);
+
+			Assert.AreEqual(0, setup.GetStoredConfigurationIds(owner).Count, "The empty configuration was not removed.");
+			Assert.IsTrue(Setup.SettingsOf(setup.Read(created)).All(x => !x.IsConfigured), "The owner still references the empty configuration.");
+		}
+
+		[DataTestMethod]
+		[DataRow(Owner.Workflow)]
+		[DataRow(Owner.Job)]
+		[DataRow(Owner.ResourcePool)]
+		public void Update_OneOfTheOwnersIsNotSaved_KeepsTheConfigurationThatOwnerStillReferences(Owner owner)
+		{
+			var setup = new Setup();
+			var notSaved = setup.Create(setup.NewWithValues(owner, "Stored"));
+			var saved = setup.Create(setup.NewWithValues(owner, "Stored"));
+			var notSavedSettingsIds = Setup.SettingsOf(notSaved).Select(x => x.Id).ToList();
+
+			var toUpdate = new[] { setup.ReadWithCounter(notSaved), setup.ReadWithCounter(saved) };
+			foreach (var settings in toUpdate.SelectMany(Setup.SettingsOf))
+			{
+				settings.IsConfigured = false;
+			}
+
+			setup.Counter.RejectDomInstanceWrite = x => x.ID.Id == notSaved.Id;
+			try
+			{
+				Assert.ThrowsException<MediaOpsBulkException<Guid>>(() => setup.UpdateWithCounter(toUpdate));
+			}
+			finally
+			{
+				setup.Counter.RejectDomInstanceWrite = null;
+			}
+
+			Assert.AreEqual(1, setup.Counter.RejectedDomInstanceWrites, "The owner write was not rejected.");
+			CollectionAssert.AreEquivalent(notSavedSettingsIds, setup.GetStoredConfigurationIds(owner).ToList(), "Only the configuration of the saved owner was expected to be removed.");
+			Assert.IsTrue(
+				Setup.SettingsOf(setup.Read(notSaved)).All(x => x.IsConfigured && ((TextConfigurationSetting)x.Configurations.Single()).Value == "Stored"),
+				"The owner that was not saved lost its configuration.");
+			Assert.IsTrue(Setup.SettingsOf(setup.Read(saved)).All(x => !x.IsConfigured), "The saved owner still references a configuration.");
+		}
+
+		[DataTestMethod]
+		[DataRow(Owner.Workflow)]
+		[DataRow(Owner.Job)]
+		[DataRow(Owner.ResourcePool)]
+		public void Read_ReferencedConfigurationNoLongerExists_ReadsAnEmptyConfiguration(Owner owner)
+		{
+			var setup = new Setup();
+			var created = setup.Create(setup.NewWithValues(owner, "Stored"));
+
+			setup.DeleteStoredConfigurations(owner);
+
+			var read = setup.Read(created);
+			var settings = Setup.SettingsOf(read);
+			Assert.IsTrue(settings.All(x => x.IsConfigured), "Settings whose stored configuration is gone are read as not configured, so the owner would follow its resource pool.");
+			Assert.IsTrue(settings.All(x => x.Configurations.Count == 0));
+			Assert.IsFalse(Setup.HasChanges(read), "Reading settings whose stored configuration is gone marked the owner as changed.");
 		}
 
 		[DataTestMethod]
@@ -644,6 +733,52 @@ namespace RT_MediaOps.Plan.Workflow
 					case ResourcePool pool: return Api.ResourcePools.Update(pool);
 					default: throw new NotSupportedException();
 				}
+			}
+
+			internal ApiObject ReadWithCounter(ApiObject owner)
+			{
+				switch (owner)
+				{
+					case Workflow workflow: return ReadApi.Workflows.Read(workflow.Id);
+					case Job job: return ReadApi.Jobs.Read(job.Id);
+					case ResourcePool pool: return ReadApi.ResourcePools.Read(pool.Id);
+					default: throw new NotSupportedException();
+				}
+			}
+
+			internal void UpdateWithCounter(IReadOnlyCollection<ApiObject> owners)
+			{
+				switch (owners.First())
+				{
+					case Workflow _: ReadApi.Workflows.Update(owners.Cast<Workflow>()); break;
+					case Job _: ReadApi.Jobs.Update(owners.Cast<Job>()); break;
+					case ResourcePool _: ReadApi.ResourcePools.Update(owners.Cast<ResourcePool>()); break;
+					default: throw new NotSupportedException();
+				}
+			}
+
+			// Deletes the stored configurations directly, leaving the references of their owners behind.
+			internal void DeleteStoredConfigurations(Owner owner)
+			{
+				var planApi = (MediaOpsPlanApi)Api;
+				var ids = GetStoredConfigurationIds(owner);
+
+				if (owner == Owner.ResourcePool)
+				{
+					foreach (var configuration in planApi.DomHelpers.SlcResourceStudioHelper.GetConfigurations(ids).ToList())
+					{
+						planApi.DomHelpers.SlcResourceStudioHelper.DomHelper.DomInstances.Delete(configuration.ToInstance());
+					}
+				}
+				else
+				{
+					foreach (var configuration in planApi.DomHelpers.SlcWorkflowHelper.GetConfigurations(ids).ToList())
+					{
+						planApi.DomHelpers.SlcWorkflowHelper.DomHelper.DomInstances.Delete(configuration.ToInstance());
+					}
+				}
+
+				Assert.AreEqual(0, GetStoredConfigurationIds(owner).Count);
 			}
 
 			// The simulation starts empty, so every stored configuration belongs to the objects created by the test.
