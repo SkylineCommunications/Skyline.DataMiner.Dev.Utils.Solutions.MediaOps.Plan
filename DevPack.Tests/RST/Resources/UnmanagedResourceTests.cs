@@ -477,15 +477,16 @@
 			Assert.IsNotNull(coreResource);
 			Assert.AreEqual(Skyline.DataMiner.Net.Messages.ResourceMode.Available, coreResource.Mode);
 
+			var beforeDeprecate = DateTimeOffset.UtcNow;
 			TestContext.Api.Resources.Deprecate(unmanagedResource.Id);
+			var afterDeprecate = DateTimeOffset.UtcNow;
 			resource = TestContext.Api.Resources.Read(unmanagedResource.Id);
 			Assert.IsNotNull(resource);
 			Assert.AreEqual(ResourceState.Deprecated, resource.State);
 			Assert.AreNotEqual(Guid.Empty, resource.CoreResourceId);
 
 			coreResource = TestContext.ResourceManagerHelper.GetResource(resource.CoreResourceId);
-			Assert.IsNotNull(coreResource);
-			Assert.AreEqual(Skyline.DataMiner.Net.Messages.ResourceMode.Unavailable, coreResource.Mode);
+			CoreResourceAvailabilityAssert.IsDeprecated(coreResource, beforeDeprecate, afterDeprecate);
 
 			TestContext.Api.Resources.Restore(unmanagedResource.Id);
 			resource = TestContext.Api.Resources.Read(unmanagedResource.Id);
@@ -494,8 +495,7 @@
 			Assert.AreNotEqual(Guid.Empty, resource.CoreResourceId);
 
 			coreResource = TestContext.ResourceManagerHelper.GetResource(resource.CoreResourceId);
-			Assert.IsNotNull(coreResource);
-			Assert.AreEqual(Skyline.DataMiner.Net.Messages.ResourceMode.Available, coreResource.Mode);
+			CoreResourceAvailabilityAssert.IsAvailable(coreResource);
 		}
 
 		[TestMethod]
@@ -538,8 +538,7 @@
 			Assert.AreEqual(ResourceState.Complete, resource.State);
 
 			var coreResource = TestContext.ResourceManagerHelper.GetResource(resource.CoreResourceId);
-			Assert.IsNotNull(coreResource);
-			Assert.AreEqual(Skyline.DataMiner.Net.Messages.ResourceMode.Available, coreResource.Mode);
+			CoreResourceAvailabilityAssert.IsAvailable(coreResource);
 		}
 
 		[TestMethod]

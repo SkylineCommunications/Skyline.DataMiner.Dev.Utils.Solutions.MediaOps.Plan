@@ -13,6 +13,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Net.ResourceManager.Helpers;
 	using Skyline.DataMiner.Net.ResourceManager.Objects;
+	using Skyline.DataMiner.Net.ResourceManager.Objects.ResourceAvailability;
 	using Skyline.DataMiner.Net.ResponseErrorData;
 	using Skyline.DataMiner.Net.SRM.Capabilities;
 	using Skyline.DataMiner.Net.SRM.Capacities;
@@ -469,6 +470,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 			foreach (var resource in resources)
 			{
 				if (resource.Mode == ResourceMode.Unavailable ||
+					(context?.TimeRange != null && !IsWithinAvailabilityWindow(resource, context.TimeRange.Start, context.TimeRange.Stop)) ||
 					!HasRequiredCapabilities(resource, context?.RequiredCapabilities) ||
 					!HasConcurrencyAvailable(resource, context) ||
 					!HasRequiredCapacities(resource, context) ||
@@ -608,6 +610,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 				var acceptedUsages = new List<ReservationUsage>();
 				foreach (var usage in usages)
 				{
+					if (!IsWithinAvailabilityWindow(resource, usage.Reservation.Start, usage.Reservation.End))
+					{
+						QuarantineUsage(quarantinedPerReservation, usage, QuarantineTrigger.Reason.ResourceAvailabilityWindowChanged, forceQuarantine);
+						continue;
+					}
+
 					var overlappingAcceptedUsages = acceptedUsages
 						.Where(x => RangesOverlap(usage.Reservation.Start, usage.Reservation.End, x.Reservation.Start, x.Reservation.End))
 						.ToList();
@@ -720,6 +728,17 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 				var acceptedUsages = new List<ReservationUsage>();
 				foreach (var usage in usages)
 				{
+					if (updatedIds.Contains(usage.Reservation.ID) && !IsWithinAvailabilityWindow(resource, usage.Reservation.Start, usage.Reservation.End))
+					{
+						AddQuarantinedUsage(
+							quarantinedPerReservation,
+							usage,
+							new[] { usage.Reservation.ID },
+							QuarantineTrigger.Reason.ReservationInstanceUpdated,
+							QuarantineTrigger.ReservationConflictReason.OutsideResourceAvailabilityWindow);
+						continue;
+					}
+
 					var overlappingAcceptedUsages = acceptedUsages
 						.Where(x => RangesOverlap(usage.Reservation.Start, usage.Reservation.End, x.Reservation.Start, x.Reservation.End))
 						.ToList();
@@ -762,7 +781,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 			};
 		}
 
-		private static void AddQuarantinedUsage(IDictionary<Guid, QuarantinedUsagesOnSingleReservation> quarantinedPerReservation, ReservationUsage usage, IEnumerable<Guid> triggerIds, QuarantineTrigger.Reason reason)
+		private static void AddQuarantinedUsage(
+			IDictionary<Guid, QuarantinedUsagesOnSingleReservation> quarantinedPerReservation,
+			ReservationUsage usage,
+			IEnumerable<Guid> triggerIds,
+			QuarantineTrigger.Reason reason,
+			QuarantineTrigger.ReservationConflictReason conflictReason = QuarantineTrigger.ReservationConflictReason.None)
 		{
 			if (!quarantinedPerReservation.TryGetValue(usage.Reservation.ID, out var quarantined))
 			{
@@ -779,13 +803,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 				.Select(x => new QuarantineTrigger
 				{
 					QuarantineReason = reason,
+					ReservationConflictType = conflictReason,
 					ReservationUpdateTrigger = new ReservationDifference { ReservationId = x },
 				})
 				.ToList();
 
 			if (triggers.Count == 0)
 			{
-				triggers.Add(new QuarantineTrigger { QuarantineReason = reason });
+				triggers.Add(new QuarantineTrigger { QuarantineReason = reason, ReservationConflictType = conflictReason });
 			}
 
 			quarantined.QuarantinedUsages.Add(new QuarantinedResourceUsageDefinition
@@ -856,6 +881,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 					continue;
 				}
 
+				if (!IsWithinAvailabilityWindow(resource, reservation.Start, reservation.End))
+				{
+					return true;
+				}
+
 				var otherUsages = existingUsages
 					.Concat(reservationUsages.Where(x => !ReferenceEquals(x, usage)))
 					.Where(x => x.GUID == usage.GUID)
@@ -887,6 +917,36 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 			}
 
 			return false;
+		}
+
+		/// <summary>
+		/// Mirrors how a real DataMiner Agent checks a usage against the fixed boundaries and the rolling window of the
+		/// resource's availability window. A resource without an availability window is always available.
+		/// </summary>
+		private static bool IsWithinAvailabilityWindow(Resource resource, DateTime start, DateTime end)
+		{
+			if (resource.AvailabilityWindow is not BasicAvailabilityWindow window)
+			{
+				return true;
+			}
+
+			var availableUntil = window.AvailableUntil;
+			var rollingWindow = window.RollingWindowConfiguration?.WindowTime;
+			if (rollingWindow.HasValue)
+			{
+				var rollingEnd = DateTimeOffset.UtcNow.Add(rollingWindow.Value);
+				if (rollingEnd < availableUntil)
+				{
+					availableUntil = rollingEnd;
+				}
+			}
+
+			return ToUtcOffset(start) >= window.AvailableFrom && ToUtcOffset(end) <= availableUntil;
+		}
+
+		private static DateTimeOffset ToUtcOffset(DateTime dateTime)
+		{
+			return new DateTimeOffset(dateTime.Kind == DateTimeKind.Local ? dateTime.ToUniversalTime() : DateTime.SpecifyKind(dateTime, DateTimeKind.Utc));
 		}
 
 		private static bool UsesCompleteResource(ServiceResourceUsageDefinition usage)
