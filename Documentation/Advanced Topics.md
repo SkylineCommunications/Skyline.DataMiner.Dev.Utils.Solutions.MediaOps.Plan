@@ -389,73 +389,69 @@ api.Jobs.SetOrchestrationState(jobId, new OrchestrationUpdateDetails
 
 ### Automatically Assign Resources to a Job
 
-For the same behavior as [SCH-IAS-AutoAssignResources](https://github.com/SkylineCommunications/SLC-S-MediaOps.Plan/blob/6a2df9fddd9ab1de1367ec9948edc4a031bb5780/SCH-IAS-AutoAssignResources/SCH-IAS-AutoAssignResources.cs), use its [AutomaticResourceAssignmentHandler](https://github.com/SkylineCommunications/SLC-S-MediaOps.Plan/blob/6a2df9fddd9ab1de1367ec9948edc4a031bb5780/MediaOpsCommon/Applications/ResourceScheduling/Handlers/AutomaticResourceAssignmentHandler.cs). This handler is part of the solution's `MediaOpsCommon` project, **not** the Plan DevPack. The example requires a reference to that project or its assembly and the MediaOps Live API as well as the Plan API. If you cannot reference it, use the linked implementation as the reference for your own assignment logic.
-
-For example, after a "What's on" synchronization has created a job, use its ID in an Automation script. The caller must respect the application's job locking policy, as the UI script checks for a lock held by another user before assigning.
+The following method assigns a resource to one node of an existing draft or tentative job. It uses the node's capability and capacity settings and the job's full pre-roll to post-roll interval. The caller must respect the application's job locking policy.
 
 ```csharp
 using System;
-using Skyline.DataMiner.Solutions.MediaOps.Live.Automation;
-using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
-using Skyline.DataMiner.Solutions.MediaOps.Plan.Automation;
-using Skyline.DataMiner.Utils.MediaOps.Common.Applications.ResourceScheduling;
-
-// engine is the Automation IEngine; jobId is the ID of an existing job.
-var api = engine.GetMediaOpsPlanApi();
-var liveApi = engine.GetMediaOpsLiveApi();
-var job = api.Jobs.Read(jobId);
-if (job == null)
-    throw new InvalidOperationException($"Job {jobId} was not found.");
-
-if (job.State != JobState.Draft && job.State != JobState.Tentative)
-    throw new InvalidOperationException("Automatic assignment requires a draft or tentative job.");
-
-// One handler processes every pool node and tracks assignments across the whole job.
-var handler = new AutomaticResourceAssignmentHandler(api, liveApi, job);
-var result = handler.AssignResources();
-if (result.HasAssignments)
-    job = api.Jobs.Update(job);
-
-// Report these nodes for manual attention, even if other nodes were assigned.
-foreach (var node in result.NotAssigned)
-    engine.Log($"No available resource for node {node.Id}.");
-foreach (var node in result.Skipped)
-    engine.Log($"Pool or configuration prevents automatic assignment for node {node.Id}.");
-foreach (var item in result.UnresolvedReferences)
-    engine.Log($"Node {item.Node.Id} has unresolved references: {String.Join(", ", item.UnresolvedReferences)}.");
-```
-
-The handler leaves existing resource nodes alone and considers each `JobResourcePoolNode`. It skips missing, incomplete, or externally managed pools and nodes with missing mandatory capability or capacity values. It resolves capability and capacity references, leaving a node unassigned if a reference cannot be resolved. For the remaining nodes, it queries complete resources in the pool for the job's `PreRollStart` through `PostRollEnd`, using the resolved requirements. It selects randomly among available candidates, copies the node's alias, properties and orchestration settings, applies the icon, and swaps the pool node for a resource node. The result distinguishes assigned, unavailable, skipped, and unresolved-reference nodes.
-
-The eligibility query inside the handler is equivalent to the following DevPack call for **one** node, once its pool and requirements have been validated and its references resolved:
-
-```csharp
-using System;
-using System.Collections.Generic;
 using System.Linq;
 using Skyline.DataMiner.Net.Messages.SLDataGateway;
 using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 
-IReadOnlyCollection<EligibleResource> FindEligibleForNode(
-    IMediaOpsPlanApi api, Job job, ResourcePool pool,
-    IReadOnlyCollection<CapabilitySetting> capabilities,
-    IReadOnlyCollection<CapacitySetting> capacities)
+bool AssignResource(IMediaOpsPlanApi api, Guid jobId, string nodeId)
 {
-    var resources = api.Resources.GetResourcesInPool(pool, ResourceState.Complete).ToList();
+    var job = api.Jobs.Read(jobId)
+        ?? throw new InvalidOperationException($"Job {jobId} was not found.");
+    if (job.State != JobState.Draft && job.State != JobState.Tentative)
+        throw new InvalidOperationException("Automatic assignment requires a draft or tentative job.");
+
+    var node = job.NodeGraph.Nodes.FirstOrDefault(n => String.Equals(n.Id, nodeId, StringComparison.OrdinalIgnoreCase))
+        ?? throw new InvalidOperationException($"Node {nodeId} was not found.");
+    if (!(node is JobResourcePoolNode poolNode))
+        return false;
+
+    var pool = api.ResourcePools.Read(poolNode.ResourcePoolId)
+        ?? throw new InvalidOperationException($"Pool {poolNode.ResourcePoolId} was not found.");
+    if (pool.State != ResourcePoolState.Complete || pool.IsExternallyManaged)
+        throw new InvalidOperationException("The pool must be complete and not externally managed.");
+
+    var settings = poolNode.OrchestrationSettings ?? pool.OrchestrationSettings;
+    if (settings.Capabilities.Any(s => !s.HasValue) || settings.Capacities.Any(s => !s.HasValue))
+        throw new InvalidOperationException("All capability and capacity settings must have direct values.");
+
+    var assignedIds = job.NodeGraph.Nodes.OfType<JobResourceNode>().Select(n => n.ResourceId).ToHashSet();
+    var resources = api.Resources.GetResourcesInPool(pool, ResourceState.Complete)
+        .Where(r => !assignedIds.Contains(r.Id))
+        .ToList();
     if (resources.Count == 0)
-        return Array.Empty<EligibleResource>();
+        return false;
 
     var context = new EligibleResourcesContext(job.PreRollStart, job.PostRollEnd)
     {
         Filter = new ORFilterElement<Resource>(resources.Select(r => ResourceExposers.Id.Equal(r.Id)).ToArray()),
-        CapabilitySettings = capabilities,
-        CapacitySettings = capacities,
+        CapabilitySettings = settings.Capabilities,
+        CapacitySettings = settings.Capacities,
     };
-    return api.Resources.GetEligibleResources(context).EligibleResources;
+    var eligible = api.Resources.GetEligibleResources(context).EligibleResources
+        .FirstOrDefault(r => r.Usage.RemainingConcurrency > 0);
+    if (eligible == null)
+        return false;
+
+    var resourceNode = new JobResourceNode(pool, eligible.Resource)
+    {
+        Alias = poolNode.Alias,
+        IconImage = poolNode.IconImage,
+    };
+    resourceNode.CopyPropertiesFrom(poolNode);
+    resourceNode.CopyOrchestrationSettingsFrom(poolNode);
+    job.NodeGraph.Swap(poolNode, resourceNode);
+    api.Jobs.Update(job);
+    return true;
 }
 ```
 
-This query alone is **not** an auto-assignment algorithm. Its usage includes persisted reservations but not assignments staged in the in-memory job. The handler also tracks those staged assignments and each new selection, checks remaining concurrency and numeric/range capacity, and excludes resources whose already-assigned requirements cannot be resolved. This prevents overcommitting a resource while allowing it to be reused when enough capacity remains. Use one handler for the whole job; don't select independently from each query result.
+The method returns `false` when the node is already assigned or no suitable resource is found. This example requires direct values for all configured capabilities and capacities; resolve references and handle optional settings separately if needed. `Swap` gives the replacement node a new ID while preserving graph relationships and retargeting references.
+
+Saving each assignment before selecting the next one avoids accumulating unsaved changes. The example also excludes resources already assigned anywhere in the job: a draft job has no reservation, so a saved assignment may not yet be reflected in the eligibility result. This is conservative and does not reuse a resource even when it has capacity left. To assign multiple nodes in one update or reuse resources, account for concurrency and capacity consumed by assignments not represented in reservations; that is beyond this example. Eligibility is a point-in-time check, not a reservation: concurrent changes and assignments in other unreserved jobs still require coordination.
 
 ## Synchronization with SRM
 
