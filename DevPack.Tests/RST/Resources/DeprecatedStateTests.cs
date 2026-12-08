@@ -408,6 +408,36 @@
 		}
 
 		[TestMethod]
+		public void DeprecateResourceWithEndedReservationKeepsReservation()
+		{
+			var prefix = Guid.NewGuid();
+			var resource = CreateCompleteResource($"{prefix}_Resource");
+
+			var reservation = CreateReservation($"{prefix}_Reservation", resource.CoreResourceId, DateTime.UtcNow.AddHours(-2));
+			try
+			{
+				TestContext.ResourceManagerHelper.AddOrUpdateReservationInstances(reservation);
+				if (TestContext.ResourceManagerHelper.GetReservationInstance(reservation.ID) == null)
+				{
+					Assert.Inconclusive("The Agent does not allow booking a reservation in the past.");
+				}
+
+				// The window ends at the deprecation, so a booking that already ended stays within it.
+				resource = TestContext.Api.Resources.Deprecate(resource.Id);
+				Assert.AreEqual(ResourceState.Deprecated, resource.State);
+
+				var stored = TestContext.ResourceManagerHelper.GetReservationInstance(reservation.ID);
+				Assert.IsNotNull(stored, "Expected the ended reservation to be kept.");
+				Assert.IsFalse(stored.IsQuarantined, "Expected the ended reservation not to be quarantined.");
+				Assert.IsTrue(stored.ResourcesInReservationInstance.Any(x => x.GUID == resource.CoreResourceId), "Expected the ended reservation to keep the resource.");
+			}
+			finally
+			{
+				RemoveReservation(reservation.ID);
+			}
+		}
+
+		[TestMethod]
 		public void DeprecateResourceInUseByReservationOutsidePlanThrowsException()
 		{
 			var prefix = Guid.NewGuid();
