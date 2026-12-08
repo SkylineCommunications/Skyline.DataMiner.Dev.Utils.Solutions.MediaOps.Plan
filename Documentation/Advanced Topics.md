@@ -389,7 +389,7 @@ api.Jobs.SetOrchestrationState(jobId, new OrchestrationUpdateDetails
 
 ### Automatically Assign Resources to a Job
 
-The following method assigns a resource to one node of an existing draft or tentative job. It uses the node's capability and capacity settings and the job's full pre-roll to post-roll interval. The caller must respect the application's job locking policy.
+The following method assigns a resource to one node of an existing draft or tentative job. It uses the node's capability and capacity settings and the job's full pre-roll to post-roll interval.
 
 ```csharp
 using System;
