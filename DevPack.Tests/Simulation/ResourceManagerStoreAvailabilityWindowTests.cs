@@ -90,6 +90,29 @@ namespace RT_MediaOps.Plan.Simulation
 			Assert.AreEqual(expectedAvailable, helper.GetReservationInstance(reservation.ID) != null, "Unexpected outcome of the booking.");
 		}
 
+		[TestMethod]
+		public void RollingWindowIsEvaluatedAtOneMomentPerSubmission()
+		{
+			var dms = MediaOpsPlanSimulation.Create();
+			var helper = new ResourceManagerHelper(dms.CreateConnection().HandleSingleResponseMessage);
+			var resourceId = CreateResource(helper, new BasicAvailabilityWindow { RollingWindowConfiguration = new RollingWindowConfiguration(TimeSpan.FromHours(1)) });
+
+			// Every read of the clock moves it a second forward, so a second read within one submission would move the
+			// rolling end past the reservation and contradict the first one.
+			var now = DateTimeOffset.UtcNow;
+			dms.ResourceManagerUtcNow = () => now = now.AddSeconds(1);
+			var reservationEnd = now.AddSeconds(1).AddHours(1).AddMilliseconds(500).UtcDateTime;
+			var reservation = CreateReservation(resourceId, reservationEnd.AddHours(-1), reservationEnd);
+
+			helper.AddOrUpdateReservationInstances(reservation);
+			var traceData = helper.GetTraceDataLastCall();
+
+			Assert.IsNull(helper.GetReservationInstance(reservation.ID), "Expected the reservation past the rolling end not to be stored.");
+			Assert.AreEqual(
+				ResourceManagerErrorData.Reason.ReservationUpdateCausedReservationsToGoToQuarantine,
+				traceData.ErrorData.OfType<ResourceManagerErrorData>().Single().ErrorReason);
+		}
+
 		private static Guid CreateResource(ResourceManagerHelper helper, BasicAvailabilityWindow window)
 		{
 			var resource = new Resource(Guid.NewGuid())

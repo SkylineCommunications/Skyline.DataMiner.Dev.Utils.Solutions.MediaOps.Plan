@@ -9,6 +9,7 @@
 	using Skyline.DataMiner.Net.Messages;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Net.ResourceManager.Objects;
+	using Skyline.DataMiner.Net.ResourceManager.Objects.ResourceAvailability;
 	using Skyline.DataMiner.Net.Time;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
@@ -416,10 +417,15 @@
 			var reservation = CreateReservation($"{prefix}_Reservation", resource.CoreResourceId, DateTime.UtcNow.AddHours(-2));
 			try
 			{
-				TestContext.ResourceManagerHelper.AddOrUpdateReservationInstances(reservation);
+				// A dedicated helper keeps the trace data of this submission, as other tests share the context's helper.
+				var submitHelper = TestContext.CreateResourceManagerHelper();
+				submitHelper.AddOrUpdateReservationInstances(reservation);
+				var submitTraceData = submitHelper.GetTraceDataLastCall();
 				if (TestContext.ResourceManagerHelper.GetReservationInstance(reservation.ID) == null)
 				{
-					Assert.Inconclusive("The Agent does not allow booking a reservation in the past.");
+					Assert.IsTrue(TestContext.UseRealDma, "Expected the simulation to book a reservation in the past.");
+					Assert.IsTrue((submitTraceData?.ErrorData?.Count ?? 0) > 0, "Expected the Agent to report why the reservation in the past was not booked.");
+					Assert.Inconclusive($"The Agent does not allow booking a reservation in the past: {String.Join("; ", submitTraceData.ErrorData)}");
 				}
 
 				// The window ends at the deprecation, so a booking that already ended stays within it.
@@ -510,7 +516,19 @@
 			var coreResource = TestContext.ResourceManagerHelper.GetResource(resource.CoreResourceId);
 			coreResource.Mode = Skyline.DataMiner.Net.Messages.ResourceMode.Unavailable;
 			coreResource.AvailabilityWindow = null;
-			TestContext.ResourceManagerHelper.AddOrUpdateResources(coreResource);
+			var setupHelper = TestContext.CreateResourceManagerHelper();
+			setupHelper.AddOrUpdateResources(coreResource);
+			var setupTraceData = setupHelper.GetTraceDataLastCall();
+
+			// Without the legacy state, the restore below would only reopen the window and not test the legacy path.
+			var legacyCoreResource = TestContext.ResourceManagerHelper.GetResource(resource.CoreResourceId);
+			var hasLegacyState = legacyCoreResource.Mode == Skyline.DataMiner.Net.Messages.ResourceMode.Unavailable
+				&& (legacyCoreResource.AvailabilityWindow is not BasicAvailabilityWindow window || window.AvailableUntil == DateTimeOffset.MaxValue);
+			if (!hasLegacyState)
+			{
+				Assert.IsTrue(TestContext.UseRealDma, "Expected the simulation to store the obsolete Unavailable mode without an availability window.");
+				Assert.Inconclusive($"The Agent does not store the obsolete Unavailable mode, so it cannot hold resources deprecated by older versions: {(setupTraceData == null ? "no trace data" : String.Join("; ", setupTraceData.ErrorData))}");
+			}
 
 			resource = TestContext.Api.Resources.Restore(resource.Id);
 
