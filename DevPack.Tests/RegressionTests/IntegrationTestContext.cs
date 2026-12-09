@@ -122,6 +122,13 @@
 		/// </summary>
 		public bool UseRealDma => config.UseRealDma;
 
+		/// <summary>
+		/// Gets a value indicating whether SRM ignores canceled reservations when it checks whether a resource update,
+		/// such as a changed availability window, would move reservations to quarantine. This was fixed in DataMiner
+		/// 10.7.1; the simulated connection behaves like the fixed version.
+		/// </summary>
+		internal bool IgnoresCanceledReservationsOnResourceUpdate => !UseRealDma || !Dms.GetAgents().First().IsVersionHigher("10.7.1.0");
+
 		public IMediaOpsPlanApi Api => Helpers.Api;
 
 		public IDms Dms => Helpers.Dms;
