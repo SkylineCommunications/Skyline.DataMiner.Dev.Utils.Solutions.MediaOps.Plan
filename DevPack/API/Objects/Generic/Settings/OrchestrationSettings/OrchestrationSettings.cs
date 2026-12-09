@@ -29,7 +29,8 @@
 		/// </summary>
 		/// <remarks>
 		/// Only configured settings are stored when the owning object is saved. Settings that are not configured are not
-		/// stored, and settings that were stored before are removed.
+		/// stored, and settings that were stored before are removed. When someone else changed those stored settings after
+		/// they were read, saving the owning object is rejected instead.
 		/// <para>
 		/// New settings are not configured. Adding or setting capabilities, capacities, configurations or orchestration
 		/// events marks them as configured, also when an empty collection is set. Removing values never changes this, so

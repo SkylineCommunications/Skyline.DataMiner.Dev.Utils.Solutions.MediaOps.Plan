@@ -298,6 +298,7 @@ workflow = api.Workflows.Update(workflow);
 
 - Copying keeps whether settings are configured: `Duplicate`, `Job.FromWorkflow`, `Job.FromRecurringJob`, `RecurringJob.FromJob` and `CopyOrchestrationSettingsFrom`.
 - Saving also removes the stored settings of a node that left the node graph. A node that is kept as history of a running job keeps its settings.
+- When someone else changed those settings after you read them, the save is rejected with an `OrchestrationSettingsValueAlreadyChangedError` instead of removing that change. Read the object again and retry.
 - Continue with the object returned by `Update` after removing settings. An object that was saved before still refers to the removed settings, so configuring that object again and saving it does not store them reliably.
 
 ### Orchestration Events

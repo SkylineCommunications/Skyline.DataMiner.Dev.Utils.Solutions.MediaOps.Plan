@@ -59,12 +59,17 @@ Saving an owner also deletes the settings instance of a node that left its node 
 
 The settings a stored owner references are captured before the changes are merged into it. After the owner is written, every captured instance that the saved owner no longer references is deleted.
 
+### Concurrent changes
+
+The owner and its settings are separate DOM instances, so the conflict check of the owner does not see a change to its settings. Before anything is written, every settings instance that the merged owner no longer references is compared with the instance as the caller read it. When someone else saved a change to it in the meantime, the owner is rejected with an `OrchestrationSettingsValueAlreadyChangedError` and nothing is deleted. This covers settings that are no longer configured and the settings of a node that left the node graph. Settings the caller never read are not compared.
+
 ### Deleting is a separate write
 
 The owner and its settings are separate DOM instances and there is no transaction over both.
 
 - The settings instance is deleted after the owner was saved, so an owner never references a deleted instance.
 - If the delete fails, the save still succeeds. The failure is logged and the instance stays behind unused.
+- Settings instances are created before their owner is written. When the owner is then not written, the instances created for it are deleted again.
 - There is no retry. Instances left behind this way are harmless: nothing references them.
 
 ### Copying
@@ -112,4 +117,5 @@ An application that still writes with an older DevPack version does not know the
 
 - After removing settings, continue with the object returned by `Update`. An object that was saved before still refers to the removed settings, so configuring that object again and saving it does not store them reliably.
 - Settings instances that earlier versions left behind for removed nodes are not cleaned up.
+- Adding the same node object to the node graphs of two owners is not supported. Both owners then reference the same settings instance, so changing or removing it through one owner also affects the other.
 - A negated filter on job-level capabilities, capacities or configurations only matches jobs whose stored settings hold parameter values. A job without settings is left out, just like a job with an empty configuration. Before this change an untouched job was stored with an empty configuration, so the results of these filters do not change.

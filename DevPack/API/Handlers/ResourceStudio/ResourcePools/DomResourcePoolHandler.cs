@@ -140,6 +140,8 @@
 
 			var changeResults = GetPoolsWithChanges(resourcePoolsToUpdate, storedPoolsById);
 
+			ValidateNoLongerReferencedOrchestrationSettings(resourcePoolsToUpdate, changeResults);
+
 			var toUpdateNameValidation = resourcePoolsToUpdate.Where(x => changeResults.Any(y => y.Instance.ID.Id == x.Id && y.ChangedFields.Select(z => z.FieldDescriptorId).Contains(SlcResource_StudioIds.Sections.ResourcePoolInfo.Name.Id))).ToList();
 			ValidateDomNames(resourcePoolsToCreate.Concat(toUpdateNameValidation).ToList());
 
@@ -332,6 +334,12 @@
 
 			DomResourceStudioOrchestrationSettingsHandler.TryCreateOrUpdate(planApi, poolsWithSettings.Select(x => x.OrchestrationSettings).ToList(), out var domResult);
 
+			// Settings created here are removed again when their pool is not saved, so they are not left behind unused.
+			foreach (var settings in poolsWithSettings.Select(x => x.OrchestrationSettings).Where(x => x.IsNew && domResult.SuccessfulIds.Contains(x.Id)))
+			{
+				settingsReferences.CaptureCreated(resourcePoolIdByOrchestrationSettingsId[settings.Id], settings.Id);
+			}
+
 			foreach (var id in domResult.UnsuccessfulIds)
 			{
 				if (!resourcePoolIdByOrchestrationSettingsId.TryGetValue(id, out var resourcePoolId))
@@ -355,9 +363,27 @@
 			var idsToRemove = savedDomResourcePools
 				.Where(x => SuccessfulIds.Contains(x.ID.Id))
 				.SelectMany(x => settingsReferences.GetNoLongerReferenced(x.ID.Id, OrchestrationSettingsReferences.GetIds(x)))
+				.Concat(settingsReferences.GetCreatedForOwnersNotSaved(SuccessfulIds.Contains))
 				.ToList();
 
 			DomResourceStudioOrchestrationSettingsHandler.RemoveUnreferenced(planApi, idsToRemove);
+		}
+
+		// Checked on the merged pools before anything is written, because the removal that follows the save would
+		// otherwise silently discard a change someone else saved to those settings after this caller read them.
+		private void ValidateNoLongerReferencedOrchestrationSettings(ICollection<ResourcePool> apiResourcePools, ICollection<DomChangeResults> changeResults)
+		{
+			var poolsById = apiResourcePools.ToDictionary(x => x.Id);
+
+			var changed = settingsReferences.GetNoLongerReferencedAndChangedSinceRead(
+				changeResults.Where(IsValid).Select(x => (x.Id, OrchestrationSettingsReferences.GetIds(new DomResourcePool(x.Instance)))),
+				(poolId, settingsId) => poolsById[poolId].GetReadOrchestrationSettings(settingsId),
+				ids => planApi.DomHelpers.SlcResourceStudioHelper.GetConfigurations(ids));
+
+			foreach (var (poolId, settingsId) in changed)
+			{
+				ReportError(poolId, OrchestrationSettingsReferences.CreateChangedSinceReadError(settingsId));
+			}
 		}
 
 		private void CreateOrUpdateDomResourcePools(ICollection<DomResourcePool> domResourcePools)

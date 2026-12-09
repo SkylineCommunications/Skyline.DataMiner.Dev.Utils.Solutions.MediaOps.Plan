@@ -388,6 +388,8 @@
 				.Where(IsValid)
 				.ToDictionary(x => x.Id, x => new DomJob(x.Instance));
 
+			ValidateNoLongerReferencedOrchestrationSettings(toUpdate, mergedDomJobsById);
+
 			// Re-validate the timing chain on the merged result while holding the lock. The pre-lock validation ran
 			// against this user's own snapshot, but a concurrent user may have changed a different timing field that
 			// only became visible after the merge. This check is baseline-independent: it asserts the absolute
@@ -493,9 +495,27 @@
 			var idsToRemove = savedDomJobs
 				.Where(x => SuccessfulIds.Contains(x.ID.Id))
 				.SelectMany(x => settingsReferences.GetNoLongerReferenced(x.ID.Id, OrchestrationSettingsReferences.GetIds(x)))
+				.Concat(settingsReferences.GetCreatedForOwnersNotSaved(SuccessfulIds.Contains))
 				.ToList();
 
 			DomWorkflowOrchestrationSettingsHandler.RemoveUnreferenced(planApi, idsToRemove);
+		}
+
+		// Checked on the merged jobs before anything is written, because the removal that follows the save would
+		// otherwise silently discard a change someone else saved to those settings after this caller read them.
+		private void ValidateNoLongerReferencedOrchestrationSettings(ICollection<Job> apiJobs, IReadOnlyDictionary<Guid, DomJob> mergedDomJobsById)
+		{
+			var jobsById = apiJobs.ToDictionary(x => x.Id);
+
+			var changed = settingsReferences.GetNoLongerReferencedAndChangedSinceRead(
+				mergedDomJobsById.Select(x => (x.Key, OrchestrationSettingsReferences.GetIds(x.Value))),
+				(jobId, settingsId) => jobsById[jobId].GetReadOrchestrationSettings(settingsId),
+				ids => planApi.DomHelpers.SlcWorkflowHelper.GetConfigurations(ids));
+
+			foreach (var (jobId, settingsId) in changed)
+			{
+				ReportError(jobId, OrchestrationSettingsReferences.CreateChangedSinceReadError(settingsId));
+			}
 		}
 
 		private void ClearResolvedValidationErrors(ICollection<Job> jobs)
@@ -657,6 +677,12 @@
 
 			// Each job's settings form one unit, so a job never ends up with only part of its settings saved.
 			DomWorkflowOrchestrationSettingsHandler.TryPersist(planApi, units, out var domResult);
+
+			// Settings created here are removed again when their job is not saved, so they are not left behind unused.
+			foreach (var settings in units.SelectMany(x => x).Where(x => x.IsNew && domResult.SuccessfulIds.Contains(x.Id)))
+			{
+				settingsReferences.CaptureCreated(jobIdByOrchestrationSettingsId[settings.Id], settings.Id);
+			}
 
 			return ReportOrchestrationSettingsErrors(domResult, jobIdByOrchestrationSettingsId);
 		}
