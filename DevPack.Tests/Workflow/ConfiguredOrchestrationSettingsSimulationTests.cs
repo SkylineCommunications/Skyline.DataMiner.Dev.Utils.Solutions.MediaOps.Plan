@@ -257,6 +257,119 @@ namespace RT_MediaOps.Plan.Workflow
 		[DataRow(Owner.Workflow)]
 		[DataRow(Owner.Job)]
 		[DataRow(Owner.ResourcePool)]
+		public void Update_SettingsNoLongerConfiguredAfterSomeoneElseChangedThem_RejectsTheUpdate(Owner owner)
+		{
+			var setup = new Setup();
+			var created = setup.Create(setup.NewWithValues(owner, "Stored"));
+			var storedIds = setup.GetStoredConfigurationIds(owner).ToList();
+
+			var first = setup.Read(created);
+			var second = setup.Read(created);
+			var secondSettings = Setup.SettingsOf(second);
+
+			foreach (var settings in Setup.SettingsOf(first))
+			{
+				settings.SetConfigurations([new TextConfigurationSetting(setup.TextConfiguration) { Value = "Changed" }]);
+			}
+
+			setup.Update(first);
+
+			foreach (var settings in secondSettings)
+			{
+				settings.IsConfigured = false;
+			}
+
+			var exception = Assert.ThrowsException<MediaOpsException>(() => setup.Update(second));
+
+			Assert.IsTrue(exception.TraceData.ErrorData.OfType<OrchestrationSettingsValueAlreadyChangedError>().Any(), "The settings that were changed after they were read are not reported.");
+			CollectionAssert.AreEquivalent(storedIds, setup.GetStoredConfigurationIds(owner).ToList(), "The changed configuration was removed.");
+			Assert.IsTrue(
+				Setup.SettingsOf(setup.Read(created)).All(x => x.IsConfigured && ((TextConfigurationSetting)x.Configurations.Single()).Value == "Changed"),
+				"The change that was saved first was lost.");
+		}
+
+		[DataTestMethod]
+		[DataRow(Owner.Workflow)]
+		[DataRow(Owner.Job)]
+		public void Update_NodeRemovedAfterSomeoneElseChangedItsSettings_RejectsTheUpdate(Owner owner)
+		{
+			var setup = new Setup();
+			var created = setup.Create(setup.NewWithValues(owner, "Stored"));
+			var storedIds = setup.GetStoredConfigurationIds(owner).ToList();
+
+			var first = setup.Read(created);
+			var second = setup.Read(created);
+			_ = Setup.SettingsOf(second);
+
+			Setup.SettingsOf(first)[1].SetConfigurations([new TextConfigurationSetting(setup.TextConfiguration) { Value = "Changed" }]);
+			setup.Update(first);
+
+			Setup.RemoveNode(second);
+
+			var exception = Assert.ThrowsException<MediaOpsException>(() => setup.Update(second));
+
+			Assert.IsTrue(exception.TraceData.ErrorData.OfType<OrchestrationSettingsValueAlreadyChangedError>().Any(), "The settings that were changed after they were read are not reported.");
+			CollectionAssert.AreEquivalent(storedIds, setup.GetStoredConfigurationIds(owner).ToList(), "The changed configuration of the node was removed.");
+			Assert.AreEqual("Changed", ((TextConfigurationSetting)Setup.SettingsOf(setup.Read(created))[1].Configurations.Single()).Value, "The change that was saved first was lost.");
+		}
+
+		[DataTestMethod]
+		[DataRow(Owner.Workflow)]
+		[DataRow(Owner.Job)]
+		[DataRow(Owner.ResourcePool)]
+		public void Update_OwnerThatGetsSettingsIsNotSaved_LeavesNoConfigurationBehind(Owner owner)
+		{
+			var setup = new Setup();
+			var created = setup.Create(setup.New(owner));
+
+			var read = setup.ReadWithCounter(created);
+			foreach (var settings in Setup.SettingsOf(read))
+			{
+				settings.AddConfiguration(new TextConfigurationSetting(setup.TextConfiguration) { Value = "New" });
+			}
+
+			setup.Counter.RejectDomInstanceWrite = x => x.ID.Id == created.Id;
+			try
+			{
+				Assert.ThrowsException<MediaOpsBulkException<Guid>>(() => setup.UpdateWithCounter([read]));
+			}
+			finally
+			{
+				setup.Counter.RejectDomInstanceWrite = null;
+			}
+
+			Assert.AreEqual(1, setup.Counter.RejectedDomInstanceWrites, "The owner write was not rejected.");
+			Assert.AreEqual(0, setup.GetStoredConfigurationIds(owner).Count, "The configuration created for the owner that was not saved was left behind.");
+			Assert.IsTrue(Setup.SettingsOf(setup.Read(created)).All(x => !x.IsConfigured), "The owner that was not saved references a configuration.");
+		}
+
+		[DataTestMethod]
+		[DataRow(Owner.Workflow)]
+		[DataRow(Owner.Job)]
+		[DataRow(Owner.ResourcePool)]
+		public void Create_OwnerIsNotSaved_LeavesNoConfigurationBehind(Owner owner)
+		{
+			var setup = new Setup();
+			var toCreate = setup.NewWithValues(owner, "New");
+
+			setup.Counter.RejectDomInstanceWrite = x => x.ID.Id == toCreate.Id;
+			try
+			{
+				Assert.ThrowsException<MediaOpsBulkException<Guid>>(() => setup.CreateWithCounter([toCreate]));
+			}
+			finally
+			{
+				setup.Counter.RejectDomInstanceWrite = null;
+			}
+
+			Assert.AreEqual(1, setup.Counter.RejectedDomInstanceWrites, "The owner write was not rejected.");
+			Assert.AreEqual(0, setup.GetStoredConfigurationIds(owner).Count, "The configurations created for the owner that was not saved were left behind.");
+		}
+
+		[DataTestMethod]
+		[DataRow(Owner.Workflow)]
+		[DataRow(Owner.Job)]
+		[DataRow(Owner.ResourcePool)]
 		public void Read_ReferencedConfigurationNoLongerExists_ReadsAnEmptyConfiguration(Owner owner)
 		{
 			var setup = new Setup();
@@ -753,6 +866,17 @@ namespace RT_MediaOps.Plan.Workflow
 					case Workflow _: ReadApi.Workflows.Update(owners.Cast<Workflow>()); break;
 					case Job _: ReadApi.Jobs.Update(owners.Cast<Job>()); break;
 					case ResourcePool _: ReadApi.ResourcePools.Update(owners.Cast<ResourcePool>()); break;
+					default: throw new NotSupportedException();
+				}
+			}
+
+			internal void CreateWithCounter(IReadOnlyCollection<ApiObject> owners)
+			{
+				switch (owners.First())
+				{
+					case Workflow _: ReadApi.Workflows.Create(owners.Cast<Workflow>()); break;
+					case Job _: ReadApi.Jobs.Create(owners.Cast<Job>()); break;
+					case ResourcePool _: ReadApi.ResourcePools.Create(owners.Cast<ResourcePool>()); break;
 					default: throw new NotSupportedException();
 				}
 			}

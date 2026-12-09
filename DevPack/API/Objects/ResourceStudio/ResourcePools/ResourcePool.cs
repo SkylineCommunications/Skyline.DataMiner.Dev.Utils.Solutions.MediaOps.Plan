@@ -139,6 +139,16 @@
 			ResourceStudioOrchestrationSettingsContext.LoadAll(resourcePools.Where(x => x != null).Select(x => x.orchestrationSettingsContext));
 		}
 
+		/// <summary>
+		/// Returns the stored orchestration settings of this pool as they were read, without reading anything.
+		/// </summary>
+		/// <param name="id">The ID of the stored settings.</param>
+		/// <returns>The settings as they were read, or <see langword="null"/> when they were not read.</returns>
+		internal StorageResourceStudio.ConfigurationInstance GetReadOrchestrationSettings(Guid id)
+		{
+			return orchestrationSettingsContext?.GetRead(id);
+		}
+
 		/// <inheritdoc/>
 		public override int GetHashCode()
 		{
