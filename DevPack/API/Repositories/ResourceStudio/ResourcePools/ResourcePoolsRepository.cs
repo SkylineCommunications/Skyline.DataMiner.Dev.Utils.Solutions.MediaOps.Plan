@@ -571,7 +571,8 @@
 			var filter = new ORFilterElement<DomInstance>(poolFilters)
 				.AND(DomInstanceExposers.DomDefinitionId.Equal(StorageResourceStudio.SlcResource_StudioIds.Definitions.Resourcepool.Id));
 
-			var domPools = PlanApi.DomHelpers.SlcResourceStudioHelper.GetResourcePools(filter);
+			// Materialized, as the parents of every pool are looked up in it and a deferred read would query them again per pool.
+			var domPools = PlanApi.DomHelpers.SlcResourceStudioHelper.GetResourcePools(filter).ToList();
 			var parentApiPoolsById = ResourcePool.Parse(PlanApi, domPools).ToDictionary(x => x.Id);
 
 			// The pools are dictionary keys and callers typically collect the parents in sets, while pool equality covers
