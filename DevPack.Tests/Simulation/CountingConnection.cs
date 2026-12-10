@@ -16,17 +16,21 @@ namespace RT_MediaOps.Plan.Simulation
 	using ResourceStudioDefinitions = Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcResource_Studio.SlcResource_StudioIds.Definitions;
 
 	/// <summary>
-	/// Wraps a connection and counts the reads of orchestration settings (configuration DOM instances) and profile
-	/// parameters that pass through it, so tests can verify when these are read.
+	/// Wraps a connection and counts the reads of orchestration settings (configuration DOM instances), profile
+	/// parameters, resource pools and resources that pass through it, so tests can verify when these are read.
 	/// </summary>
 	internal sealed class CountingConnection : IConnection
 	{
 		private static readonly string WorkflowConfigurationDefinitionId = WorkflowDefinitions.Configuration.Id.ToString();
 		private static readonly string ResourceStudioConfigurationDefinitionId = ResourceStudioDefinitions.Configuration.Id.ToString();
+		private static readonly string ResourcePoolDefinitionId = ResourceStudioDefinitions.Resourcepool.Id.ToString();
+		private static readonly string ResourceDefinitionId = ResourceStudioDefinitions.Resource.Id.ToString();
 
 		private readonly IConnection inner;
 		private int configurationReads;
 		private int profileParameterReads;
+		private int resourcePoolReads;
+		private int resourceReads;
 
 		internal CountingConnection(IConnection inner)
 		{
@@ -44,6 +48,16 @@ namespace RT_MediaOps.Plan.Simulation
 		internal int ProfileParameterReads => Volatile.Read(ref profileParameterReads);
 
 		/// <summary>
+		/// Gets the number of reads of resource pool DOM instances.
+		/// </summary>
+		internal int ResourcePoolReads => Volatile.Read(ref resourcePoolReads);
+
+		/// <summary>
+		/// Gets the number of reads of resource DOM instances.
+		/// </summary>
+		internal int ResourceReads => Volatile.Read(ref resourceReads);
+
+		/// <summary>
 		/// Gets or sets a value indicating whether the next configuration read fails, like a read that times out.
 		/// </summary>
 		internal bool FailNextConfigurationRead { get; set; }
@@ -56,10 +70,14 @@ namespace RT_MediaOps.Plan.Simulation
 		{
 			Interlocked.Exchange(ref configurationReads, 0);
 			Interlocked.Exchange(ref profileParameterReads, 0);
+			Interlocked.Exchange(ref resourcePoolReads, 0);
+			Interlocked.Exchange(ref resourceReads, 0);
 		}
 
 		private void Count(DMSMessage message)
 		{
+			CountDomRead(message);
+
 			if (FailNextMessageWhen != null && FailNextMessageWhen(message))
 			{
 				FailNextMessageWhen = null;
@@ -84,6 +102,39 @@ namespace RT_MediaOps.Plan.Simulation
 					Interlocked.Increment(ref profileParameterReads);
 					break;
 			}
+		}
+
+		private void CountDomRead(DMSMessage message)
+		{
+			string? filter;
+			switch (message)
+			{
+				case ManagerStoreReadRequest<DomInstance> read:
+					filter = read.Query?.Filter?.ToString();
+					break;
+
+				case ManagerStoreStartPagingRequest<DomInstance> paging:
+					filter = paging.Filter?.Filter?.ToString();
+					break;
+
+				default:
+					return;
+			}
+
+			if (Contains(filter, ResourcePoolDefinitionId))
+			{
+				Interlocked.Increment(ref resourcePoolReads);
+			}
+
+			if (Contains(filter, ResourceDefinitionId))
+			{
+				Interlocked.Increment(ref resourceReads);
+			}
+		}
+
+		private static bool Contains(string? filter, string definitionId)
+		{
+			return filter != null && filter.IndexOf(definitionId, StringComparison.OrdinalIgnoreCase) >= 0;
 		}
 
 		private void ThrowIfConfigurationReadMustFail()

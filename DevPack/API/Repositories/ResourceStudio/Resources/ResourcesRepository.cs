@@ -687,7 +687,8 @@
 			var resourcePoolIds = pools.Select(x => x.Id).Distinct();
 			var resourcesInPoolsFilter = new ORFilterElement<Resource>(resourcePoolIds.Select(x => ResourceExposers.ResourcePoolIds.Contains(x)).ToArray());
 
-			var resources = PlanApi.Resources.Read(resourcesInPoolsFilter);
+			// Materialized, as the resources of every pool are looked up in it and a deferred read would query them again per pool.
+			var resources = PlanApi.Resources.Read(resourcesInPoolsFilter).ToList();
 
 			// The pools are dictionary keys, and their equality covers their lazily read orchestration settings.
 			ResourcePool.LoadOrchestrationSettings(pools);
@@ -721,7 +722,8 @@
 			var resourcesInPoolsFilter = new ORFilterElement<Resource>(resourcePoolIds.Select(x => ResourceExposers.ResourcePoolIds.Contains(x)).ToArray());
 			var resourceStateFilter = ResourceExposers.State.Equal(state);
 
-			var resources = PlanApi.Resources.Read(resourcesInPoolsFilter.AND(resourceStateFilter));
+			// Materialized, as the resources of every pool are looked up in it and a deferred read would query them again per pool.
+			var resources = PlanApi.Resources.Read(resourcesInPoolsFilter.AND(resourceStateFilter)).ToList();
 
 			// The pools are dictionary keys, and their equality covers their lazily read orchestration settings.
 			ResourcePool.LoadOrchestrationSettings(pools);
