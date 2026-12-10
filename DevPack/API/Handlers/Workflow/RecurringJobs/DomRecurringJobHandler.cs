@@ -258,16 +258,16 @@
 			Dictionary<Guid, Guid> jobIdByOrchestrationSettingsId,
 			List<OrchestrationSettings> orchestrationSettings)
 		{
-			jobIdByOrchestrationSettingsId[recurringJob.OrchestrationSettings.Id] = recurringJob.Id;
-			orchestrationSettings.Add(recurringJob.OrchestrationSettings);
+			// Settings that are not configured are not stored; the recurring job or node is saved without a reference to them.
+			var jobOrchestrationSettings = new[] { recurringJob.OrchestrationSettings }
+				.Concat(recurringJob.NodeGraph.Nodes.Select(node => node.OrchestrationSettings))
+				.Where(x => x.IsConfigured)
+				.ToList();
 
-			var jobOrchestrationSettings = new List<OrchestrationSettings> { recurringJob.OrchestrationSettings };
-
-			foreach (var node in recurringJob.NodeGraph.Nodes)
+			foreach (var settings in jobOrchestrationSettings)
 			{
-				jobIdByOrchestrationSettingsId[node.OrchestrationSettings.Id] = recurringJob.Id;
-				orchestrationSettings.Add(node.OrchestrationSettings);
-				jobOrchestrationSettings.Add(node.OrchestrationSettings);
+				jobIdByOrchestrationSettingsId[settings.Id] = recurringJob.Id;
+				orchestrationSettings.Add(settings);
 			}
 
 			orchestrationSettingsByJobId[recurringJob.Id] = jobOrchestrationSettings;

@@ -46,6 +46,18 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		internal Guid Id => Volatile.Read(ref value)?.Id ?? storedId;
 
 		/// <summary>
+		/// Gets a value indicating whether the settings are configured, without loading them. Stored settings are
+		/// configured until they are loaded and cleared.
+		/// </summary>
+		internal bool IsConfigured => Volatile.Read(ref value)?.IsConfigured ?? true;
+
+		/// <summary>
+		/// Gets the ID the owner stores as reference to its settings: <see langword="null"/> when the settings are not
+		/// configured, because such settings are not stored.
+		/// </summary>
+		internal Guid? ReferenceId => IsConfigured ? Id : (Guid?)null;
+
+		/// <summary>
 		/// Gets the settings, reading them on first access.
 		/// </summary>
 		internal TSettings Value
@@ -65,8 +77,10 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 						var loaded = resolver(storedId);
 						if (loaded == null)
 						{
-							// The stored settings no longer exist, so the owner starts from empty settings like before.
+							// The stored settings no longer exist, so the owner starts from empty settings like before. They
+							// stay configured: the owner referenced settings of its own, which is not the same as having none.
 							loaded = createEmpty();
+							loaded.IsConfigured = true;
 							initialHashOfNewSettings = loaded.GetHashCode();
 						}
 
@@ -110,7 +124,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 		/// <summary>
 		/// Creates a holder that reads the stored settings on first access. An empty <paramref name="storedId"/> yields
-		/// empty settings without reading anything.
+		/// empty settings that are not configured, without reading anything.
 		/// </summary>
 		/// <param name="storedId">The ID of the stored settings.</param>
 		/// <param name="resolver">Reads the settings with the given ID, returning <see langword="null"/> when they do not exist.</param>

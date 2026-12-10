@@ -11,6 +11,8 @@
 	/// </summary>
 	public abstract class OrchestrationSettings : ApiObject, IEquatable<OrchestrationSettings>
 	{
+		private bool isConfigured;
+
 		private protected OrchestrationSettings() : base()
 		{
 			IsNew = true;
@@ -19,6 +21,39 @@
 		private protected OrchestrationSettings(Guid orchestrationSettingId) : base(orchestrationSettingId)
 		{
 			IsNew = false;
+			isConfigured = true;
+		}
+
+		/// <summary>
+		/// Gets or sets a value indicating whether the owning object has orchestration settings of its own.
+		/// </summary>
+		/// <remarks>
+		/// Only configured settings are stored when the owning object is saved. Settings that are not configured are not
+		/// stored, and settings that were stored before are removed. When someone else changed those stored settings after
+		/// they were read, saving the owning object is rejected instead.
+		/// <para>
+		/// New settings are not configured. Adding or setting capabilities, capacities, configurations or orchestration
+		/// events marks them as configured, also when an empty collection is set. Removing values never changes this, so
+		/// configured settings that end up empty are stored as an empty configuration.
+		/// </para>
+		/// <para>
+		/// Setting this property to <see langword="false"/> removes all capabilities, capacities, configurations and
+		/// orchestration events from these settings.
+		/// </para>
+		/// </remarks>
+		public bool IsConfigured
+		{
+			get => isConfigured;
+
+			set
+			{
+				if (!value)
+				{
+					ClearSettings();
+				}
+
+				isConfigured = value;
+			}
 		}
 
 		/// <summary>
@@ -152,6 +187,42 @@
 		public abstract OrchestrationSettings SetOrchestrationEvents(IEnumerable<OrchestrationEvent> orchestrationEvents);
 
 		/// <summary>
+		/// Copies the configured state and all values of the specified settings into these settings.
+		/// </summary>
+		/// <param name="source">The settings to copy from.</param>
+		internal void CopyFrom(OrchestrationSettings source)
+		{
+			if (source == null)
+			{
+				throw new ArgumentNullException(nameof(source));
+			}
+
+			if (!source.IsConfigured)
+			{
+				IsConfigured = false;
+				return;
+			}
+
+			SetCapabilities(source.Capabilities.Select(x => x.Clone()));
+			SetCapacities(source.Capacities.Select(x => x.Clone()));
+			SetConfigurations(source.Configurations.Select(x => x.Clone()));
+			SetOrchestrationEvents(source.OrchestrationEvents.Select(x => x.Clone()));
+		}
+
+		/// <summary>
+		/// Marks these settings as configured after values were added or set.
+		/// </summary>
+		private protected void MarkConfigured()
+		{
+			isConfigured = true;
+		}
+
+		/// <summary>
+		/// Removes all capabilities, capacities, configurations and orchestration events.
+		/// </summary>
+		private protected abstract void ClearSettings();
+
+		/// <summary>
 		/// Checks if the provided object is an OrchestrationEvent instance and compares its properties to determine equality.
 		/// </summary>
 		/// <param name="obj">Object to compare.</param>
@@ -193,6 +264,7 @@
 			}
 
 			return idsMatch &&
+				IsConfigured == other.IsConfigured &&
 				Capabilities.ScrambledEquals(other.Capabilities) &&
 				Capacities.ScrambledEquals(other.Capacities) &&
 				Configurations.ScrambledEquals(other.Configurations) &&
@@ -212,6 +284,9 @@
 				{
 					hash = (hash * 23) + Id.GetHashCode();
 				}
+
+				// Settings that are not configured and configured settings without values hold the same (empty) collections.
+				hash = (hash * 23) + IsConfigured.GetHashCode();
 
 				foreach (var capability in Capabilities.OrderBy(x => x.Id))
 				{
