@@ -2,6 +2,7 @@
   "solution": {
     "path": "MediaOps Plan.slnx",
     "projects": [
+      "DevPack.ScaleTests\\Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.ScaleTests.csproj",
       "DevPack.Tests\\Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Tests.csproj"
     ]
   }
