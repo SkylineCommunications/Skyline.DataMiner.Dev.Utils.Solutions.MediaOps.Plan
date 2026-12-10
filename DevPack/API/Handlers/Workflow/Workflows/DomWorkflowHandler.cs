@@ -17,6 +17,8 @@
 	{
 		private readonly MediaOpsPlanApi planApi;
 
+		private readonly OrchestrationSettingsReferences settingsReferences = new OrchestrationSettingsReferences();
+
 		private DomWorkflowHandler(MediaOpsPlanApi planApi)
 		{
 			this.planApi = planApi ?? throw new ArgumentNullException(nameof(planApi));
@@ -102,6 +104,8 @@
 
 			var changeResults = GetWorkflowsWithChanges(toUpdate);
 
+			ValidateNoLongerReferencedOrchestrationSettings(toUpdate, changeResults);
+
 			var toUpdateNameValidation = toUpdate.Where(x => changeResults.Any(y => y.Instance.ID.Id == x.Id && y.ChangedFields.Select(z => z.FieldDescriptorId).Contains(SlcWorkflowIds.Sections.WorkflowInfo.WorkflowName.Id)));
 			ValidateDomNames(toCreate.Concat(toUpdateNameValidation).ToList());
 
@@ -119,6 +123,37 @@
 				.ToList();
 
 			CreateOrUpdateDomWorkflows(toCreateDomInstances.Concat(toUpdateDomInstances).ToList());
+
+			RemoveUnreferencedOrchestrationSettings(toUpdateDomInstances);
+		}
+
+		// Runs after the workflows are written, so settings are only removed once nothing references them anymore.
+		private void RemoveUnreferencedOrchestrationSettings(ICollection<DomWorkflow> savedDomWorkflows)
+		{
+			var idsToRemove = savedDomWorkflows
+				.Where(x => SuccessfulIds.Contains(x.ID.Id))
+				.SelectMany(x => settingsReferences.GetNoLongerReferenced(x.ID.Id, OrchestrationSettingsReferences.GetIds(x)))
+				.Concat(settingsReferences.GetCreatedForOwnersNotSaved(SuccessfulIds.Contains))
+				.ToList();
+
+			DomWorkflowOrchestrationSettingsHandler.RemoveUnreferenced(planApi, idsToRemove);
+		}
+
+		// Checked on the merged workflows before anything is written, because the removal that follows the save would
+		// otherwise silently discard a change someone else saved to those settings after this caller read them.
+		private void ValidateNoLongerReferencedOrchestrationSettings(ICollection<Workflow> apiWorkflows, ICollection<DomChangeResults> changeResults)
+		{
+			var workflowsById = apiWorkflows.ToDictionary(x => x.Id);
+
+			var changed = settingsReferences.GetNoLongerReferencedAndChangedSinceRead(
+				changeResults.Where(IsValid).Select(x => (x.Id, OrchestrationSettingsReferences.GetIds(new DomWorkflow(x.Instance)))),
+				(workflowId, settingsId) => workflowsById[workflowId].GetReadOrchestrationSettings(settingsId),
+				ids => planApi.DomHelpers.SlcWorkflowHelper.GetConfigurations(ids));
+
+			foreach (var (workflowId, settingsId) in changed)
+			{
+				ReportError(workflowId, OrchestrationSettingsReferences.CreateChangedSinceReadError(settingsId));
+			}
 		}
 
 		private void CreateOrUpdateDomWorkflows(ICollection<DomWorkflow> domWorkflows)
@@ -171,19 +206,27 @@
 			var workflowIdByOrchestrationSettingsId = new Dictionary<Guid, Guid>();
 			var orchestrationSettings = new List<OrchestrationSettings>();
 
+			// Settings that are not configured are not stored; the workflow or node is saved without a reference to them.
 			foreach (var workflow in apiWorkflows)
 			{
-				workflowIdByOrchestrationSettingsId[workflow.OrchestrationSettings.Id] = workflow.Id;
-				orchestrationSettings.Add(workflow.OrchestrationSettings);
+				var workflowSettings = new[] { workflow.OrchestrationSettings }
+					.Concat(workflow.NodeGraph.Nodes.Select(node => node.OrchestrationSettings))
+					.Where(x => x.IsConfigured);
 
-				foreach (var node in workflow.NodeGraph.Nodes)
+				foreach (var settings in workflowSettings)
 				{
-					workflowIdByOrchestrationSettingsId[node.OrchestrationSettings.Id] = workflow.Id;
-					orchestrationSettings.Add(node.OrchestrationSettings);
+					workflowIdByOrchestrationSettingsId[settings.Id] = workflow.Id;
+					orchestrationSettings.Add(settings);
 				}
 			}
 
 			DomWorkflowOrchestrationSettingsHandler.TryCreateOrUpdate(planApi, orchestrationSettings, out var domResult);
+
+			// Settings created here are removed again when their workflow is not saved, so they are not left behind unused.
+			foreach (var settings in orchestrationSettings.Where(x => x.IsNew && domResult.SuccessfulIds.Contains(x.Id)))
+			{
+				settingsReferences.CaptureCreated(workflowIdByOrchestrationSettingsId[settings.Id], settings.Id);
+			}
 
 			foreach (var id in domResult.UnsuccessfulIds)
 			{
@@ -797,10 +840,22 @@
 				apiWorkflows,
 				w => w.OriginalInstance,
 				w => w.GetInstanceWithChanges(),
-				ids => planApi.DomHelpers.SlcWorkflowHelper.GetWorkflows(ids),
+				ReadStoredWorkflows,
 				w => new WorkflowNotFoundError { ErrorMessage = $"Workflow with ID '{w.Id}' no longer exists.", Id = w.Id },
 				(w, msg) => new WorkflowValueAlreadyChangedError { ErrorMessage = msg, Id = w.Id })
 				.ToList();
+		}
+
+		// The change handling merges into the stored instances, so the settings they reference are remembered first.
+		private List<DomWorkflow> ReadStoredWorkflows(IEnumerable<Guid> ids)
+		{
+			var stored = planApi.DomHelpers.SlcWorkflowHelper.GetWorkflows(ids).ToList();
+			foreach (var instance in stored)
+			{
+				settingsReferences.CaptureStored(instance.ID.Id, OrchestrationSettingsReferences.GetIds(instance));
+			}
+
+			return stored;
 		}
 	}
 }

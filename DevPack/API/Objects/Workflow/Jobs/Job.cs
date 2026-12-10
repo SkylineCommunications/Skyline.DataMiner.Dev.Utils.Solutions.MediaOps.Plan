@@ -147,6 +147,16 @@
 		}
 
 		/// <summary>
+		/// Returns the stored orchestration settings of this job or one of its nodes as they were read, without reading anything.
+		/// </summary>
+		/// <param name="id">The ID of the stored settings.</param>
+		/// <returns>The settings as they were read, or <see langword="null"/> when they were not read.</returns>
+		internal StorageWorkflow.ConfigurationInstance GetReadOrchestrationSettings(Guid id)
+		{
+			return orchestrationSettingsContext?.GetRead(id);
+		}
+
+		/// <summary>
 		/// Initializes a new instance of the <see cref="Job"/> class as a deep copy of the specified original
 		/// job, using the supplied identifier for the new job. The resulting instance is a brand new,
 		/// unsaved job that shares no references with <paramref name="original"/>.
@@ -1069,7 +1079,7 @@
 			// Reusing JobSource field to store the job type category ID to be backwards compatible with existing implementations.
 			updatedInstance.JobInfo.JobSource = JobTypeCategoryId;
 
-			updatedInstance.JobExecution.JobConfiguration = orchestrationSettingsHolder.Id;
+			updatedInstance.JobExecution.JobConfiguration = orchestrationSettingsHolder.ReferenceId;
 
 			updatedInstance.JobExecution.JobConfigurationStatus = EnumExtensions.TryMapEnum<ConfigurationState, StorageWorkflow.SlcWorkflowIds.Enums.Jobconfigurationstatus>(ConfigurationState, out var storedConfigurationState)
 				? storedConfigurationState
