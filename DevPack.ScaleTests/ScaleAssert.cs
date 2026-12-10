@@ -30,12 +30,12 @@ namespace RT_MediaOps.Plan.Scale
 		/// <param name="smallCount">The number of items in the small data set.</param>
 		/// <param name="large">The round-trips for the large data set.</param>
 		/// <param name="largeCount">The number of items in the large data set.</param>
-		/// <param name="items">What the items are, in plural, for example "pools".</param>
-		internal static void RoundTripsDoNotGrow(string operation, RoundTripMeasurement small, int smallCount, RoundTripMeasurement large, int largeCount, string items)
+		/// <param name="item">What an item is, in singular, for example "pool".</param>
+		internal static void RoundTripsDoNotGrow(string operation, RoundTripMeasurement small, int smallCount, RoundTripMeasurement large, int largeCount, string item)
 		{
 			var report = $"{operation}{Environment.NewLine}" +
-				$"  {smallCount} {items}: {small}{Environment.NewLine}" +
-				$"  {largeCount} {items}: {large}";
+				$"  {smallCount} {item}(s): {small}{Environment.NewLine}" +
+				$"  {largeCount} {item}(s): {large}";
 			Console.WriteLine(report);
 
 			if (large.RoundTrips <= small.RoundTrips)
@@ -49,9 +49,9 @@ namespace RT_MediaOps.Plan.Scale
 			var maxItems = Math.Max(0, (int)Math.Floor((gatewayRoundTrips - fixedRoundTrips) / perItem));
 
 			Assert.Fail(
-				$"{operation} makes {perItem:0.##} extra round-trip(s) per item ({items}). " +
+				$"{operation} makes {perItem:0.##} extra round-trip(s) per {item}. " +
 				$"At {CloudLatencyPerRoundTrip.TotalMilliseconds:0} ms per round-trip, it takes longer than the {GatewayTimeout.TotalSeconds:0} s " +
-				$"dataminer.services limit from about {maxItems} {items}.{Environment.NewLine}{report}");
+				$"dataminer.services limit from about {maxItems} {item}s.{Environment.NewLine}{report}");
 		}
 	}
 }

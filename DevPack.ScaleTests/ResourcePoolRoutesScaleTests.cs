@@ -25,7 +25,7 @@ namespace RT_MediaOps.Plan.Scale
 			var small = MeasureListResourcePools(SmallPoolCount);
 			var large = MeasureListResourcePools(LargePoolCount);
 
-			ScaleAssert.RoundTripsDoNotGrow("GET mediaops/plan/v1/resource-pools", small, SmallPoolCount, large, LargePoolCount, "pools");
+			ScaleAssert.RoundTripsDoNotGrow("GET mediaops/plan/v1/resource-pools", small, SmallPoolCount, large, LargePoolCount, "pool");
 		}
 
 		[TestMethod]
@@ -34,7 +34,7 @@ namespace RT_MediaOps.Plan.Scale
 			var small = MeasureGetParentPools(SmallPoolCount);
 			var large = MeasureGetParentPools(LargeChildPoolCount);
 
-			ScaleAssert.RoundTripsDoNotGrow("POST mediaops/plan/v1/resource-pools/parent-pools", small, SmallPoolCount, large, LargeChildPoolCount, "pools");
+			ScaleAssert.RoundTripsDoNotGrow("POST mediaops/plan/v1/resource-pools/parent-pools", small, SmallPoolCount, large, LargeChildPoolCount, "pool");
 		}
 
 		private static RoundTripMeasurement MeasureListResourcePools(int poolCount)
