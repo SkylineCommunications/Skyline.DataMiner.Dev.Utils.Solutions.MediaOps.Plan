@@ -9,6 +9,7 @@
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.Helper;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
+	using Skyline.DataMiner.Net.ResourceManager.Objects.ResourceAvailability;
 	using Skyline.DataMiner.Net.ResponseErrorData;
 	using Skyline.DataMiner.Net.SRM.Capacities;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.ActivityHelper;
@@ -338,8 +339,9 @@
 				return;
 			}
 
-			var domInstanceByCoreId = new Dictionary<Guid, DomInstance>();
+			var domResourceByCoreId = new Dictionary<Guid, DomResource>();
 			var resourcesToDeprecate = new List<CoreResource>();
+			var deprecationTime = DateTimeOffset.UtcNow;
 
 			foreach (var mapping in resourceMappings)
 			{
@@ -350,39 +352,44 @@
 					continue;
 				}
 
-				mapping.CoreResource.Mode = Net.Messages.ResourceMode.Unavailable;
+				// The Unavailable resource mode is obsolete. Closing the availability window keeps past bookings valid,
+				// while SRM no longer allows the resource to be booked from now on.
+				mapping.CoreResource.AvailabilityWindow = new BasicAvailabilityWindow
+				{
+					AvailableUntil = deprecationTime,
+				};
 
 				resourcesToDeprecate.Add(mapping.CoreResource);
-				domInstanceByCoreId.Add(mapping.CoreResource.ID, mapping.DomResource);
+				domResourceByCoreId.Add(mapping.CoreResource.ID, mapping.DomResource);
 			}
 
 			planApi.CoreHelpers.ResourceManagerHelper.TryCreateOrUpdateResourcesInBatches(resourcesToDeprecate, out var result);
 
 			foreach (var id in result.UnsuccessfulIds)
 			{
-				if (!domInstanceByCoreId.TryGetValue(id, out var domInstance))
+				if (!domResourceByCoreId.TryGetValue(id, out var domResource))
 				{
 					planApi.Logger.Error(this, $"Failed to find DOM ID for CORE resource ID {id}.");
 					continue;
 				}
 
-				unsuccessfulIds.Add(domInstance.ID.Id);
+				unsuccessfulIds.Add(domResource.ID.Id);
 
 				if (result.TraceDataPerItem.TryGetValue(id, out var traceData))
 				{
-					traceDataPerItem.Add(domInstance.ID.Id, traceData);
+					traceDataPerItem.Add(domResource.ID.Id, TranslateCoreCreateOrUpdateTraceData(domResource, traceData));
 				}
 			}
 
 			foreach (var id in result.SuccessfulIds)
 			{
-				if (!domInstanceByCoreId.TryGetValue(id, out var domInstance))
+				if (!domResourceByCoreId.TryGetValue(id, out var domResource))
 				{
 					planApi.Logger.Error(this, $"Failed to find DOM ID for CORE resource ID", [id]);
 					continue;
 				}
 
-				successfulItems.Add(new DomResource(domInstance));
+				successfulItems.Add(domResource);
 			}
 		}
 
@@ -425,7 +432,9 @@
 					continue;
 				}
 
+				// Resources deprecated by older versions are in the obsolete Unavailable mode instead of having a closed window.
 				mapping.CoreResource.Mode = Net.Messages.ResourceMode.Available;
+				mapping.CoreResource.AvailabilityWindow = null;
 
 				resourcesToRestore.Add(mapping.CoreResource);
 				domResourceByCoreId.Add(mapping.CoreResource.ID, mapping.DomResource);

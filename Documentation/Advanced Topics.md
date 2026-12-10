@@ -18,6 +18,8 @@ stateDiagram-v2
 
 Resources are created in the **Draft** state. Once fully configured, they can be transitioned to **Complete** state to make them available for planning. A completed resource can be **Deprecated** when it is no longer needed, and restored back to **Complete** if required again.
 
+Deprecating a resource is refused while it is used by a job that has not ended, an active recurring job, or a workflow. Deprecation ends the availability window of the linked SRM resource at the time of deprecation, so it can no longer be booked; SRM refuses this when other ongoing or future bookings still use the resource. Restoring the resource removes the availability window again, replacing any window that was configured directly in SRM.
+
 ```csharp
 using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 using Skyline.DataMiner.Solutions.MediaOps.Plan.Automation;

@@ -86,6 +86,15 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		}
 
 		/// <summary>
+		/// Gets or sets the clock the simulated Resource Manager uses for rolling availability windows.
+		/// </summary>
+		internal Func<DateTimeOffset> ResourceManagerUtcNow
+		{
+			get => _resourceManagerStore.UtcNow;
+			set => _resourceManagerStore.UtcNow = value ?? throw new ArgumentNullException(nameof(value));
+		}
+
+		/// <summary>
 		/// Gets the Automation scripts that are registered on the simulated agent.
 		/// </summary>
 		public IReadOnlyCollection<SimulatedAutomationScript> Scripts => _scripts.Values.ToList();
