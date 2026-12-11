@@ -28,6 +28,7 @@ For public contract changes, check source/binary compatibility, overload/default
 
 - Resources/pools have lifecycle and usage rules. Check workflow/job references and supported delete/deprecate options before alleging that an operation should succeed.
 - A resource's availability is shared across pools containing it. Concurrency, quantitative capacity and qualitative capability constraints serve different purposes.
+- For `EligibleResourcesContext.JobIdToIgnore`, trace the job-to-reservation lookup in [CoreEligibleResourceHandler](../../../../DevPack/API/Handlers/ResourceStudio/Resources/CoreEligibleResourceHandler.cs). Check that all nodes of the selected reservation are excluded, other bookings still count, and a job without a booking is rejected. [EligibleResourceTests](../../../../DevPack.Tests/RST/Resources/EligibleResourceTests.cs) in simulation do not establish that the target Agent supports ignoring a reservation without a node ID.
 - Time-dependent capabilities constrain overlapping bookings. Validate the API's actual overlap/time-window behavior rather than infer a contract from a dropdown list.
 - Configurations supply runtime values; properties supply metadata. Neither automatically establishes an eligibility requirement.
 - Linked pools can create related nodes manually or automatically. Inspect the selection policy and no-eligible-resource behavior before assuming every linked pool must resolve immediately.

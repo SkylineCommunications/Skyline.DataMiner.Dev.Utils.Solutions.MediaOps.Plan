@@ -6,7 +6,7 @@ Load before using another repository's implementation, tests or documentation. T
 
 Use the GitHub MCP tools available in the review session to retrieve PR metadata/history and external source. Do not assume that reading a Markdown hyperlink retrieves its target, or that review inherits developer checkouts, local credentials or local MCP servers.
 
-The built-in GitHub MCP server's default token is scoped to the current repository. Wider access requires repository-side configuration described in [the maintainer setup guide](../../../COPILOT-REVIEW-SETUP.md). A listed server or successful current-repository read does not establish cross-repository access.
+The built-in GitHub MCP server's default token is scoped to the current repository. To verify cross-repository access, read the required path in the named repository using the hosted review session. A successful read of this DevPack does not establish access to the Plan solution.
 
 Discover available tools and follow their schemas. Use relevant repository, pull-request and Actions read tools explicitly. Do not ask a reviewer to paste a token into a PR or commit credentials. A denied read is a verification limitation, not a defect in the changed code.
 

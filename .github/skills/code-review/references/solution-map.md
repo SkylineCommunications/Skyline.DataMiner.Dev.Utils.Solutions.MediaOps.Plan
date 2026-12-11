@@ -78,7 +78,7 @@ The routes above use paths below `DevPack/` unless a project is named explicitly
 3. Distinguish the NuGet dependency, packaged DLL and installed application version. This library does not own the complete application's installation/upgrade path.
 4. Prefer PR intent, applicable API/product documentation, version-matched source and executable tests over historical notes. An implementation bug is not made correct just because existing code does it.
 5. Do not treat roadmap features, draft designs or old examples as requirements. Missing external access/provenance means an unverified boundary, not a speculative defect.
-6. Hosted review does not inherit local paths, private repository access or OpenCode MCP servers. Follow [hosted-review setup](../../../COPILOT-REVIEW-SETUP.md), verify actual reads, and respect the public repository's confidentiality boundary.
+6. Hosted review does not inherit local paths or private repository access. [Verify access in the hosted session](github-source.md#access-through-the-hosted-github-mcp-server) and respect the public repository's confidentiality boundary.
 
 ## Documentation and provenance
 
