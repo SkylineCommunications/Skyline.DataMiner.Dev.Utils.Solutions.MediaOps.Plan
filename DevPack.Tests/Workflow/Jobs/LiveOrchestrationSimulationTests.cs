@@ -62,6 +62,23 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 
 		private static readonly TimeSpan NowTolerance = TimeSpan.FromSeconds(60);
 
+		private sealed class SequencedClock
+		{
+			private readonly DateTimeOffset[] _times;
+
+			public SequencedClock(params DateTimeOffset[] times)
+			{
+				_times = times;
+			}
+
+			public int Calls { get; private set; }
+
+			public DateTimeOffset GetTime()
+			{
+				return _times[Math.Min(Calls++, _times.Length - 1)];
+			}
+		}
+
 		private static TestSetup CreateSetup()
 		{
 			var dms = MediaOpsPlanSimulation.Create(installMediaOpsLive: true);
@@ -537,25 +554,57 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
 			var originalEvent = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart);
 
-			// The operation started 6 seconds before the event, but by the time Live is synchronized only 3 seconds remain.
+			// The operation started 6 seconds before the event, but by the time Live is saved only 3 seconds remain.
 			// Live would reject a rewrite that far inside its minimum scheduling time, so the event must be preserved.
-			var clockCalls = 0;
-			LiveJobConfigHandler.SetLiveJobConfigForJob(
-				(MediaOpsPlanApi)setup.Api,
-				job,
-				JobState.Confirmed,
-				null,
-				() =>
-				{
-					clockCalls++;
-					return job.PreRollStart.AddSeconds(-3);
-				});
+			var clock = new SequencedClock(job.PreRollStart.AddSeconds(-6), job.PreRollStart.AddSeconds(-3));
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, clock.GetTime, supportsPreservingEvents: true);
 
 			var storedEvent = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart);
-			Assert.AreEqual(1, clockCalls, "Expected a single sample of the clock for all event decisions.");
+			Assert.AreEqual(2, clock.Calls, "Expected the clock to be sampled when loading Live and again right before saving.");
 			Assert.AreEqual(LiveEnums.EventState.Confirmed, storedEvent.EventState);
 			Assert.AreEqual(originalEvent.SchedulerReference, storedEvent.SchedulerReference);
 			Assert.AreEqual(0, GetTriggerCount(setup, storedEvent.ID));
+		}
+
+		[TestMethod]
+		public void SynchronizeLive_PreservingSaveUnavailableAndScheduledEventBecomesDueBeforeSave_FailsExplicitlyWithoutSaving()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			var originalName = job.Name;
+			var originalEvent = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart);
+			job.Name += "_Updated";
+
+			var clock = new SequencedClock(job.PreRollStart.AddSeconds(-6), job.PreRollStart.AddSeconds(-3));
+			var exception = Assert.ThrowsException<NotSupportedException>(
+				() => LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, clock.GetTime, supportsPreservingEvents: false));
+
+			StringAssert.Contains(exception.Message, nameof(LiveEnums.EventType.PrerollStart));
+			var storedConfiguration = GetLiveConfiguration(setup, job);
+			Assert.AreEqual(originalName, storedConfiguration.JobInfo.JobName, "Expected nothing to be saved.");
+			Assert.AreEqual(originalEvent.SchedulerReference, GetEvent(storedConfiguration, LiveEnums.EventType.PrerollStart).SchedulerReference);
+			Assert.AreEqual(0, GetTriggerCount(setup, originalEvent.ID));
+		}
+
+		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public void SynchronizeLive_ChangedScheduledEventBecomesDueBeforeSave_TriggersItOnce(bool supportsPreservingEvents)
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			var eventId = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart).ID;
+			job.PreRollStart = now.AddMinutes(6);
+
+			var clock = new SequencedClock(job.PreRollStart.AddSeconds(-6), job.PreRollStart.AddSeconds(-3));
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, clock.GetTime, supportsPreservingEvents);
+
+			var storedEvent = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart);
+			Assert.AreEqual(LiveEnums.EventState.Draft, storedEvent.EventState, "Expected the event that Live can no longer schedule to be triggered immediately.");
+			Assert.AreEqual(job.PreRollStart, storedEvent.EventTime);
+			Assert.AreEqual(1, GetTriggerCount(setup, eventId));
 		}
 
 		[TestMethod]
@@ -617,6 +666,176 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			Assert.AreEqual(originalName, storedConfiguration.JobInfo.JobName, "Expected nothing to be saved.");
 			Assert.AreEqual(LiveEnums.EventState.Confirmed, storedEvent.EventState);
 			Assert.AreEqual(0, GetTriggerCount(setup, originalEvent.ID));
+		}
+
+		[TestMethod]
+		public void SynchronizeLive_PreservingSaveUnavailableAndEventConfiguring_FailsExplicitlyWithoutSaving()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			var originalName = job.Name;
+			var eventId = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart).ID;
+			SetOrchestrationEventTime(setup, eventId, now.AddMinutes(-1));
+			SetOrchestrationEventState(setup, eventId, LiveEnums.EventState.Configuring);
+			job.PreRollStart = now.AddMinutes(-1);
+			job.Name += "_Updated";
+
+			// Saving would write the event back in the state it was loaded in, so Live executing it would be rolled back.
+			var exception = Assert.ThrowsException<NotSupportedException>(() => LiveJobConfigHandler.SetLiveJobConfigForJob(
+				(MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, () => DateTimeOffset.UtcNow, supportsPreservingEvents: false));
+
+			StringAssert.Contains(exception.Message, $"{LiveEnums.EventType.PrerollStart} ({LiveEnums.EventState.Configuring}");
+			var storedConfiguration = GetLiveConfiguration(setup, job);
+			Assert.AreEqual(originalName, storedConfiguration.JobInfo.JobName, "Expected nothing to be saved.");
+			Assert.AreEqual(LiveEnums.EventState.Configuring, GetEvent(storedConfiguration, LiveEnums.EventType.PrerollStart).EventState);
+		}
+
+		[TestMethod]
+		public void SynchronizeLive_PreservingSaveUnavailableAndEventHandedOffInDraft_FailsExplicitlyWithoutSaving()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			var originalName = job.Name;
+			var eventId = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart).ID;
+			SetOrchestrationEventTime(setup, eventId, now.AddMinutes(-2));
+			SetOrchestrationEventState(setup, eventId, LiveEnums.EventState.Draft);
+			SetOrchestrationEventActualStartTime(setup, eventId, now.AddMinutes(-1));
+			job.PreRollStart = now.AddMinutes(-2);
+			job.Name += "_Updated";
+
+			var exception = Assert.ThrowsException<NotSupportedException>(() => LiveJobConfigHandler.SetLiveJobConfigForJob(
+				(MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, () => DateTimeOffset.UtcNow, supportsPreservingEvents: false));
+
+			StringAssert.Contains(exception.Message, "handed off");
+			var storedConfiguration = GetLiveConfiguration(setup, job);
+			Assert.AreEqual(originalName, storedConfiguration.JobInfo.JobName, "Expected nothing to be saved.");
+			Assert.AreEqual(0, GetTriggerCount(setup, eventId));
+		}
+
+		[TestMethod]
+		public void SynchronizeLive_PreservingSaveUnavailableAndEventCompletesWhileSynchronizing_DoesNotRollItBack()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			var eventId = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart).ID;
+			SetOrchestrationEventTime(setup, eventId, now.AddMinutes(-1));
+			SetOrchestrationEventState(setup, eventId, LiveEnums.EventState.Configuring);
+			job.PreRollStart = now.AddMinutes(-1);
+			job.Name += "_Updated";
+
+			// MediaOps Live finishes executing the event after its configuration was loaded, but before the job is saved.
+			var calls = 0;
+			DateTimeOffset GetTime()
+			{
+				if (++calls == 2)
+				{
+					SetOrchestrationEventState(setup, eventId, LiveEnums.EventState.Completed);
+				}
+
+				return DateTimeOffset.UtcNow;
+			}
+
+			Assert.ThrowsException<NotSupportedException>(() => LiveJobConfigHandler.SetLiveJobConfigForJob(
+				(MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, GetTime, supportsPreservingEvents: false));
+
+			var storedEvent = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart);
+			Assert.AreEqual(LiveEnums.EventState.Completed, storedEvent.EventState, "Expected the completed event not to be written back as Configuring.");
+		}
+
+		[TestMethod]
+		public void SynchronizeLive_PreservingSaveUnavailableAndEventCompleted_SavesWithoutChangingIt()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			var eventId = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart).ID;
+			SetOrchestrationEventTime(setup, eventId, now.AddMinutes(-1));
+			SetOrchestrationEventState(setup, eventId, LiveEnums.EventState.Completed);
+			var originalEvent = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart);
+			job.PreRollStart = now.AddMinutes(-1);
+			job.Name += "_Updated";
+
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, () => DateTimeOffset.UtcNow, supportsPreservingEvents: false);
+
+			var storedConfiguration = GetLiveConfiguration(setup, job);
+			var storedEvent = GetEvent(storedConfiguration, LiveEnums.EventType.PrerollStart);
+			Assert.AreEqual(job.Name, storedConfiguration.JobInfo.JobName);
+			Assert.AreEqual(LiveEnums.EventState.Completed, storedEvent.EventState);
+			Assert.AreEqual(originalEvent.EventTime, storedEvent.EventTime);
+			Assert.AreEqual(0, GetTriggerCount(setup, eventId));
+		}
+
+		[TestMethod]
+		public void SynchronizeLive_PreservingSaveUnavailableAndAllEventsScheduled_Confirms()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			job.Name += "_Updated";
+
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, () => DateTimeOffset.UtcNow, supportsPreservingEvents: false);
+
+			var storedConfiguration = GetLiveConfiguration(setup, job);
+			Assert.AreEqual(job.Name, storedConfiguration.JobInfo.JobName);
+			Assert.IsTrue(storedConfiguration.OrchestrationEvents.All(x => x.EventState == LiveEnums.EventState.Confirmed));
+			Assert.AreEqual(4, storedConfiguration.OrchestrationEvents.Count);
+		}
+
+		[TestMethod]
+		public void SynchronizeLive_PreservingSaveUnavailableAndPreRollCompleted_StopTriggersPostRoll()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			var liveEvents = GetLiveConfiguration(setup, job).OrchestrationEvents.ToDictionary(e => e.EventType);
+			foreach (var eventType in new[] { LiveEnums.EventType.PrerollStart, LiveEnums.EventType.PrerollStop })
+			{
+				SetOrchestrationEventTime(setup, liveEvents[eventType].ID, now.AddMinutes(-10));
+				SetOrchestrationEventState(setup, liveEvents[eventType].ID, LiveEnums.EventState.Completed);
+			}
+
+			job.PreRollStart = now.AddMinutes(-10);
+			job.Start = now.AddMinutes(-10);
+			job.End = now.AddMinutes(-1);
+			job.PostRollEnd = now.AddMinutes(5);
+
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Running, null, () => DateTimeOffset.UtcNow, supportsPreservingEvents: false);
+
+			var storedConfiguration = GetLiveConfiguration(setup, job);
+			Assert.AreEqual(LiveEnums.EventState.Completed, GetEvent(storedConfiguration, LiveEnums.EventType.PrerollStart).EventState);
+			Assert.AreEqual(LiveEnums.EventState.Completed, GetEvent(storedConfiguration, LiveEnums.EventType.PrerollStop).EventState);
+			var postRollStart = GetEvent(storedConfiguration, LiveEnums.EventType.PostrollStart);
+			Assert.AreEqual(LiveEnums.EventState.Draft, postRollStart.EventState);
+			Assert.AreEqual(1, GetTriggerCount(setup, postRollStart.ID));
+			Assert.AreEqual(LiveEnums.EventState.Confirmed, GetEvent(storedConfiguration, LiveEnums.EventType.PostrollStop).EventState);
+		}
+
+		[TestMethod]
+		public void SynchronizeLive_PreservingSaveUnavailableAndSkippedPreRollStillConfirmedAtStop_FailsExplicitlyWithoutSaving()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			var originalName = job.Name;
+			var liveEvents = GetLiveConfiguration(setup, job).OrchestrationEvents.ToDictionary(e => e.EventType);
+			SetOrchestrationEventTime(setup, liveEvents[LiveEnums.EventType.PrerollStart].ID, now.AddMinutes(-10));
+			SetOrchestrationEventTime(setup, liveEvents[LiveEnums.EventType.PrerollStop].ID, now.AddMinutes(-9));
+
+			job.PreRollStart = now.AddMinutes(-10);
+			job.Start = now.AddMinutes(-9);
+			job.End = now.AddMinutes(-1);
+			job.PostRollEnd = now.AddMinutes(5);
+			job.Name += "_Updated";
+
+			// A pre-roll that is still confirmed at stop would be executed by MediaOps Live after the job ended.
+			var exception = Assert.ThrowsException<NotSupportedException>(() => LiveJobConfigHandler.SetLiveJobConfigForJob(
+				(MediaOpsPlanApi)setup.Api, job, JobState.Running, null, () => DateTimeOffset.UtcNow, supportsPreservingEvents: false));
+
+			StringAssert.Contains(exception.Message, nameof(LiveEnums.EventType.PrerollStart));
+			Assert.AreEqual(originalName, GetLiveConfiguration(setup, job).JobInfo.JobName, "Expected nothing to be saved.");
 		}
 
 		[TestMethod]

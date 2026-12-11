@@ -56,6 +56,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		private readonly ConcurrentBag<ExecuteScriptMessage> _executedScripts = new ConcurrentBag<ExecuteScriptMessage>();
 		private readonly ConcurrentDictionary<int, ConcurrentDictionary<int, SimulatedSchedulerTask>> _schedulerTasks = new ConcurrentDictionary<int, ConcurrentDictionary<int, SimulatedSchedulerTask>>();
 
+		private readonly ConcurrentDictionary<(int DmaId, int ElementId), byte> _reservedElementIds = new ConcurrentDictionary<(int DmaId, int ElementId), byte>();
+
 		private int _nextElementId;
 
 		/// <summary>
@@ -178,8 +180,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		/// <param name="protocolName">The protocol name.</param>
 		/// <param name="protocolVersion">The protocol version.</param>
 		/// <returns>The created simulated element.</returns>
+		/// <exception cref="InvalidOperationException">An element with the same DataMiner Agent and element ID is already registered, or its ID was already handed out to a dynamically created element.</exception>
 		public SimulatedElement AddElement(string name, int dmaId = 1, int elementId = 1, string protocolName = "Simulated Protocol", string protocolVersion = "Production")
 		{
+			if (!_reservedElementIds.TryAdd((dmaId, elementId), 0))
+			{
+				throw new InvalidOperationException($"An element with ID {dmaId}/{elementId} is already registered in the simulated DMS.");
+			}
+
 			var element = new SimulatedElement(dmaId, elementId, name, protocolName, protocolVersion);
 			_elements.Add(element);
 
@@ -352,6 +360,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 
 			return connection;
 		}
+
+		internal int ConnectionCount => _connections.Count;
 
 		internal void NotifySubscriptions(EventMessage eventMessage)
 		{
@@ -779,7 +789,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		private IEnumerable<DMSMessage> HandleMessage(AddElementMessage msg)
 		{
 			var dmaId = msg.DataMinerID > 0 ? msg.DataMinerID : 1;
-			var elementId = Interlocked.Increment(ref _nextElementId);
+
+			int elementId;
+			do
+			{
+				elementId = Interlocked.Increment(ref _nextElementId);
+			}
+			while (!_reservedElementIds.TryAdd((dmaId, elementId), 0));
 
 			_elements.Add(new SimulatedElement(dmaId, elementId, msg.ElementName, msg.ProtocolName, msg.ProtocolVersion));
 

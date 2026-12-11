@@ -26,20 +26,25 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		private readonly Job _job;
 		private readonly JobState _targetState;
 		private readonly DateTimeOffset _currentTime;
+		private readonly Func<DateTimeOffset> _getCurrentTime;
 		private readonly bool _supportsPreservingEvents;
 		private readonly JobReferenceResolver _referenceResolver;
 		private readonly ReferenceDefinitionCache _referenceDefinitions;
 		private readonly Live.OrchestrationJobConfiguration _liveConfiguration;
 		private readonly HashSet<Guid> _preservedEventIds = new HashSet<Guid>();
+		private readonly HashSet<Guid> _rewrittenEventIds = new HashSet<Guid>();
 		private readonly Lazy<Dictionary<long, ConnectivityLevel>> _lazyLevelsByNumber;
 		private readonly Lazy<Dictionary<Guid, Resource>> _lazyResourcesById;
 		private readonly Lazy<Dictionary<Guid, ResourcePool>> _lazyResourcePoolsById;
+
+		private DateTimeOffset _saveTime;
 
 		private LiveJobConfigHandler(MediaOpsPlanApi planApi, Job job, JobState targetState, ReferenceDefinitionCache referenceDefinitions, Func<DateTimeOffset> getCurrentTime, bool supportsPreservingEvents)
 		{
 			_planApi = planApi ?? throw new ArgumentNullException(nameof(planApi));
 			_job = job ?? throw new ArgumentNullException(nameof(job));
 			_targetState = targetState;
+			_getCurrentTime = getCurrentTime ?? throw new ArgumentNullException(nameof(getCurrentTime));
 			_supportsPreservingEvents = supportsPreservingEvents;
 
 			_referenceDefinitions = referenceDefinitions ?? new ReferenceDefinitionCache(planApi);
@@ -49,6 +54,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			// MediaOps Live validates the configuration against its own clock when saving, so the decisions are
 			// based on the time right after its configuration was loaded and not on when the operation started.
 			_currentTime = getCurrentTime();
+			_saveTime = _currentTime;
 
 			_lazyLevelsByNumber = new Lazy<Dictionary<long, ConnectivityLevel>>(BuildLevelsByNumber);
 			_lazyResourcesById = new Lazy<Dictionary<Guid, Resource>>(BuildResourcesById);
@@ -61,8 +67,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 		private Dictionary<Guid, ResourcePool> ResourcePoolsById => _lazyResourcePoolsById.Value;
 
-		// getCurrentTime is evaluated once, after the Live configuration was loaded. supportsPreservingEvents overrides
-		// the detection of the installed MediaOps Live version's support for saving while preserving events.
+		// getCurrentTime is evaluated after the Live configuration was loaded and again right before it is saved, because
+		// mapping the events can take long enough to bring an event inside the minimum scheduling time of MediaOps Live.
+		// supportsPreservingEvents overrides the detection of the installed MediaOps Live version's support for saving while preserving events.
 		internal static void SetLiveJobConfigForJob(MediaOpsPlanApi planApi, Job job, JobState targetState, ReferenceDefinitionCache referenceDefinitions, Func<DateTimeOffset> getCurrentTime, bool? supportsPreservingEvents = null)
 		{
 			if (planApi == null)
@@ -204,8 +211,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			}
 			else
 			{
-				// Older MediaOps Live versions cannot preserve events. Events that already triggered are left untouched
-				// anyway, so the ordinary save behaves as it always did for them.
+				if (!_supportsPreservingEvents)
+				{
+					EnsureEventsLeftUntouchedAreStable();
+				}
+
 				_planApi.LiveApi.Orchestration.SaveOrchestrationJobConfiguration(_liveConfiguration);
 			}
 
@@ -236,10 +246,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			eventTypes.Add(LiveEnums.EventType.PostrollStart);
 			eventTypes.Add(LiveEnums.EventType.PostrollStop);
 
-			if (!_supportsPreservingEvents)
-			{
-				EnsureNoDueEventNeedsPreserving(eventTypes);
-			}
+			var originalEvents = _liveConfiguration.OrchestrationEvents.ToDictionary(e => e.ID, e => (State: e.EventState, Time: e.EventTime));
+			var scheduledEventTypes = new List<LiveEnums.EventType>();
 
 			foreach (var eventType in eventTypes)
 			{
@@ -247,26 +255,101 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				{
 					eventsToTrigger.Add(liveEvent);
 				}
+				else if (liveEvent != null)
+				{
+					scheduledEventTypes.Add(eventType);
+				}
 			}
+
+			RecheckScheduledEventsAtSaveTime(scheduledEventTypes, originalEvents, eventsToTrigger);
 
 			return eventsToTrigger;
 		}
 
-		// Without the preserving save, an already due event that is still waiting for MediaOps Live to execute it can neither
-		// be left untouched (the save would be rejected) nor be rewritten and triggered (it could execute twice).
-		private void EnsureNoDueEventNeedsPreserving(IEnumerable<LiveEnums.EventType> eventTypes)
+		// Mapping the events can take a while, so an event that was scheduled far enough ahead when the decisions were made can
+		// have come inside the minimum scheduling time of MediaOps Live by the time it is saved, which Live rejects.
+		private void RecheckScheduledEventsAtSaveTime(
+			IEnumerable<LiveEnums.EventType> scheduledEventTypes,
+			Dictionary<Guid, (LiveEnums.EventState State, DateTimeOffset? Time)> originalEvents,
+			List<Live.OrchestrationEvent> eventsToTrigger)
 		{
-			var unsupportedEventTypes = _liveConfiguration.OrchestrationEvents
-				.Where(e => _preservedEventIds.Contains(e.ID) && eventTypes.Contains(e.EventType) && !DidEventAlreadyTrigger(e.EventType))
-				.Select(e => e.EventType)
-				.ToList();
+			_saveTime = _getCurrentTime();
+
+			var unsupportedEventTypes = new List<LiveEnums.EventType>();
+
+			foreach (var eventType in scheduledEventTypes)
+			{
+				var liveEvent = _liveConfiguration.OrchestrationEvents.Single(e => e.EventType == eventType);
+				if (liveEvent.EventTime.Value >= _saveTime + EventMinSchTime)
+				{
+					continue;
+				}
+
+				if (originalEvents.TryGetValue(liveEvent.ID, out var original)
+					&& original.State == LiveEnums.EventState.Confirmed
+					&& original.Time == liveEvent.EventTime)
+				{
+					// The existing occurrence is unchanged and is about to be executed by MediaOps Live.
+					if (_supportsPreservingEvents)
+					{
+						_preservedEventIds.Add(liveEvent.ID);
+					}
+					else
+					{
+						unsupportedEventTypes.Add(eventType);
+					}
+				}
+				else
+				{
+					liveEvent.EventState = LiveEnums.EventState.Draft;
+					eventsToTrigger.Add(liveEvent);
+				}
+			}
 
 			if (unsupportedEventTypes.Count > 0)
 			{
-				throw new NotSupportedException(
-					$"Cannot synchronize the orchestration of job '{_job.Id}': the event(s) {String.Join(", ", unsupportedEventTypes)} are already due and waiting to be executed by MediaOps Live, "
-					+ "which cannot be preserved or replayed safely by the installed MediaOps Live version. Update MediaOps Live to a version that supports preserving events.");
+				throw CreateUnsupportedEventsException(unsupportedEventTypes.Select(x => $"{x} (Confirmed, about to be executed)"));
 			}
+		}
+
+		// Older MediaOps Live versions rewrite every event of the job when saving, including those that are left untouched here,
+		// and cannot be told to skip any of them. That is only harmless for events that cannot change anymore (or cannot
+		// start yet): saving an event that Live is executing would roll its progress back and execute it again, and
+		// rewriting an event that is due would be rejected.
+		private void EnsureEventsLeftUntouchedAreStable()
+		{
+			var unstableEvents = _liveConfiguration.OrchestrationEvents
+				.Where(e => (_preservedEventIds.Contains(e.ID) || !_rewrittenEventIds.Contains(e.ID)) && !IsStableWhenSavedUnchanged(e))
+				.Select(e => $"{e.EventType} ({e.EventState}{(e.EventState == LiveEnums.EventState.Draft ? ", handed off" : String.Empty)})")
+				.ToList();
+
+			if (unstableEvents.Count > 0)
+			{
+				throw CreateUnsupportedEventsException(unstableEvents);
+			}
+		}
+
+		private bool IsStableWhenSavedUnchanged(Live.OrchestrationEventConfiguration liveEvent)
+		{
+			switch (liveEvent.EventState)
+			{
+				case LiveEnums.EventState.Completed:
+				case LiveEnums.EventState.Failed:
+				case LiveEnums.EventState.Cancelled:
+					return true;
+				case LiveEnums.EventState.Confirmed:
+					return liveEvent.EventTime.HasValue && liveEvent.EventTime.Value >= _saveTime + EventMinSchTime;
+				default:
+					return false;
+			}
+		}
+
+		private NotSupportedException CreateUnsupportedEventsException(IEnumerable<string> events)
+		{
+			return new NotSupportedException(
+				$"Cannot synchronize the orchestration of job '{_job.Id}': the event(s) {String.Join(", ", events)} are being or are about to be executed by MediaOps Live. "
+				+ "The installed MediaOps Live version rewrites every event when saving, which would roll back their progress, execute them again or be rejected, "
+				+ "and it cannot preserve them. Nothing was saved. Update MediaOps Live to a version that supports preserving events.");
 		}
 
 		private void PreserveExistingOccurrenceIfNeeded(LiveEnums.EventType eventType)
@@ -329,7 +412,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				return true;
 			}
 
-			SetEventConfig(eventType, LiveEnums.EventState.Confirmed);
+			liveEvent = SetEventConfig(eventType, LiveEnums.EventState.Confirmed);
 			return false;
 		}
 
@@ -354,6 +437,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			}
 
 			liveEventConfig.EventState = eventState;
+			_rewrittenEventIds.Add(liveEventConfig.ID);
 
 			SetLiveEventsForJob(liveEventConfig, eventType);
 
