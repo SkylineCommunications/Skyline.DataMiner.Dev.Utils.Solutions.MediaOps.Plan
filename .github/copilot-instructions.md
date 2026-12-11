@@ -8,6 +8,7 @@ For every code review, use [the code-review skill](skills/code-review/SKILL.md),
 
 - **Complete the entire PR in the first review.** Trace every semantic change through callers, contracts, dependencies and tests. Perform an omission sweep before publishing all substantiated findings together. No sampling, early stopping, finding caps or deferred checks; identify blocked scope as incomplete.
 - Read the PR intent first. Review changes introduced by this PR; formatting and unchanged pre-existing behavior are context. Prioritize correctness, then consistency, then best practices.
+- Apply the [skill-reference freshness check](skills/code-review/SKILL.md#skill-reference-freshness) on every PR. Verify links and factual guidance against source; distinguish drift introduced by the PR from pre-existing maintenance.
 - Check public API, serialized/persisted data, query, and adapter compatibility at affected boundaries. Do not assume application UI restrictions protect direct API callers.
 - Require meaningful automated coverage for every new or changed nontrivial/business behavior. Every bug fix must explain why existing tests missed it and close that exact gap.
 - **An immediate rerun of the same completed scope must produce zero new remarks.** Follow-ups verify fixes and review new semantic changes and their effects. New findings must be caused by those changes; do not reopen completed scope for previously missed issues.
