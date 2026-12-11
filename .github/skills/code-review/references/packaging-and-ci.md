@@ -10,11 +10,12 @@ Load for public API compatibility, NuGet contents, DOM mappings, dependency vers
 | [Automation](../../../../DevPack.Automation/), [GQI](../../../../DevPack.GQI/), [Protocol](../../../../DevPack.Protocol/) | Context-adapter NuGet libraries referencing the local core project |
 | [DevPack.UnitTesting](../../../../DevPack.UnitTesting/) | Simulation-support library; `GeneratePackageOnBuild` is false, and it is not itself a test suite |
 | [DevPack.Tests](../../../../DevPack.Tests/Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Tests.csproj) | MSTest suite and post-build harvesting of its output |
+| [DevPack.ScaleTests](../../../../DevPack.ScaleTests/) | MSTest round-trip checks selected by the unit-test filter, not the QAOps package |
 | [QAOpsPackage](../../../../QAOpsPackage/QAOpsPackage.csproj) | Builds a `.dmtest` for QAOps or a `.dmapp` for legacy deployment; both use the same installer and embedded Catalog prerequisites |
 | [DevPack.Injector](../../../../DevPack.Injector/) | Manual executable/tool; inspect before use and do not run it during hosted review |
 | [MediaOps Plan.slnx](../../../../MediaOps%20Plan.slnx), [Directory.Packages.props](../../../../Directory.Packages.props), [global.json](../../../../global.json) | Project selection, central package/transitive pinning and Skyline SDK version |
 
-Projects target .NET Framework 4.8 (`net48`). The Windows unit job restores/builds [MediaOps Plan.UnitTests.slnf](../../../../MediaOps%20Plan.UnitTests.slnf) with MSBuild and runs its selected test assembly with VSTest. The integration jobs set up .NET 10. The solution repository has different test projects and build settings.
+Projects target .NET Framework 4.8 (`net48`). The Windows unit job restores/builds [MediaOps Plan.UnitTests.slnf](../../../../MediaOps%20Plan.UnitTests.slnf) with MSBuild and runs the test assembly from each selected project with VSTest. The integration jobs set up .NET 10. The solution repository has different test projects and build settings.
 
 Core/adapter Debug packaging can copy NuGet output to `C:\Skyline_Data\MyNugets\`. Prefer the existing Release CI path when checking builds and do not mistake a developer-machine output path for a hosted prerequisite.
 
