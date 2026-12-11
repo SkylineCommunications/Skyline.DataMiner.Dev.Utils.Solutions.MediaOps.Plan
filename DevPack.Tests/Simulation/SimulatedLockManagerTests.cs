@@ -86,6 +86,48 @@ namespace RT_MediaOps.Plan.Simulation
 		}
 
 		[TestMethod]
+		public void LockLease_LongerThanTheMaximumTimerInterval_IsGrantedAndHeldForTheFullLease()
+		{
+			var dms = MediaOpsPlanSimulation.Create(installMediaOpsLive: true);
+			using (var holder = new SkylineLockManagerConnectorApi(dms.CreateConnection(), LockManagerElementName))
+			using (var other = new SkylineLockManagerConnectorApi(dms.CreateConnection(), LockManagerElementName))
+			{
+				var request = CreateRequest(ObjectId);
+				request.AutoUnlockTimeSpan = TimeSpan.FromDays(60);
+
+				Assert.IsTrue(holder.LockObject(request).LockInfosPerObjectId[ObjectId].IsGranted);
+				Assert.IsFalse(other.LockObject(CreateRequest(ObjectId)).LockInfosPerObjectId[ObjectId].IsGranted, "Expected the lock to be held for the full lease.");
+			}
+		}
+
+		[TestMethod]
+		public void LockLease_LongerThanTheTimerInterval_ExpiresAtTheEndOfTheLeaseAndNotAtTheEndOfTheInterval()
+		{
+			var dms = MediaOpsPlanSimulation.Create(installMediaOpsLive: true);
+			foreach (var lockManager in dms.LockManagers)
+			{
+				lockManager.MaxTimerInterval = TimeSpan.FromMilliseconds(50);
+			}
+
+			using (var observer = new UnlockObserver(dms))
+			using (var holder = new SkylineLockManagerConnectorApi(dms.CreateConnection(), LockManagerElementName))
+			using (var other = new SkylineLockManagerConnectorApi(dms.CreateConnection(), LockManagerElementName))
+			{
+				var request = CreateRequest(ObjectId);
+				request.AutoUnlockTimeSpan = TimeSpan.FromMilliseconds(1500);
+				var stopwatch = Stopwatch.StartNew();
+				Assert.IsTrue(holder.LockObject(request).LockInfosPerObjectId[ObjectId].IsGranted);
+
+				// The timer fired several times before the lease ended, which must not have released the lock.
+				Thread.Sleep(300);
+				Assert.IsFalse(other.LockObject(CreateRequest(ObjectId)).LockInfosPerObjectId[ObjectId].IsGranted);
+
+				CollectionAssert.AreEqual(new[] { ObjectId }, observer.WaitForUnlocked(1));
+				Assert.IsTrue(stopwatch.Elapsed >= TimeSpan.FromMilliseconds(1400), "Expected the lease not to be shortened to the timer interval.");
+			}
+		}
+
+		[TestMethod]
 		public void LockAndUnlock_ManyRequests_KeepOneConnectionPerElement()
 		{
 			var dms = MediaOpsPlanSimulation.Create(installMediaOpsLive: true);

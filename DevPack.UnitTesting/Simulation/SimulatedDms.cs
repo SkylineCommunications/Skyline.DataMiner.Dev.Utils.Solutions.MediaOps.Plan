@@ -363,6 +363,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 
 		internal int ConnectionCount => _connections.Count;
 
+		internal IEnumerable<SimulatedLockManager> LockManagers => _lockManagers;
+
 		internal void NotifySubscriptions(EventMessage eventMessage)
 		{
 			if (eventMessage is null)

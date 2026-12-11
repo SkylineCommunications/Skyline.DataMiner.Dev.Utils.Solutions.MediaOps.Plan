@@ -3,6 +3,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 	using System;
 	using System.Collections.Generic;
 	using System.Linq;
+	using System.Runtime.ExceptionServices;
 	using System.Threading;
 
 	using Microsoft.Extensions.Logging.Abstractions;
@@ -38,6 +39,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		private readonly List<string> _unlockedObjectIds = new List<string>();
 
 		private Timer _expiryTimer;
+		private ExceptionDispatchInfo _expiryFailure;
 
 		public SimulatedLockManager(SimulatedDms dms, SimulatedElement element)
 		{
@@ -47,9 +49,18 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 			_lockManager = new Skyline.DataMiner.ConnectorAPI.SkylineLockManager.LockManager.LockManager(_lockedObjects, NullLogger<Skyline.DataMiner.ConnectorAPI.SkylineLockManager.LockManager.LockManager>.Instance);
 		}
 
+		/// <summary>
+		/// Gets or sets the longest interval the expiry timer is armed for. A timer cannot be armed for longer than about 49 days,
+		/// while a lock lease can be longer: the timer then fires early and re-arms itself for the time that is left.
+		/// </summary>
+		internal TimeSpan MaxTimerInterval { get; set; } = TimeSpan.FromDays(30);
+
 		internal bool TryHandle(SetParameterMessage message, out IEnumerable<DMSMessage> responses)
 		{
 			responses = Array.Empty<DMSMessage>();
+
+			// A failure on the timer thread has no caller to be reported to, so it is reported by the next request.
+			Interlocked.Exchange(ref _expiryFailure, null)?.Throw();
 
 			if (message.DataMinerID != _element.DmaId || message.ElId != _element.ElementId)
 			{
@@ -120,9 +131,10 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 
 				PublishUnlockedObjects();
 			}
-			catch (Exception)
+			catch (Exception ex)
 			{
-				// Runs on a thread pool thread: a failing simulation notification must not take down the test host.
+				// Runs on a thread pool thread, where an unhandled exception would take down the test host.
+				Interlocked.Exchange(ref _expiryFailure, ExceptionDispatchInfo.Capture(ex));
 			}
 		}
 
@@ -154,6 +166,10 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 			if (delay < TimeSpan.Zero)
 			{
 				delay = TimeSpan.Zero;
+			}
+			else if (delay > MaxTimerInterval)
+			{
+				delay = MaxTimerInterval;
 			}
 
 			if (_expiryTimer == null)

@@ -22,6 +22,17 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	{
 		private static readonly TimeSpan EventMinSchTime = TimeSpan.FromSeconds(5);
 
+		// MediaOps Live still executes a missed scheduled event for this long after its time.
+		private static readonly TimeSpan MissedEventGracePeriod = TimeSpan.FromMinutes(5);
+
+		private static readonly LiveEnums.EventType[] EventTypesInExecutionOrder =
+		{
+			LiveEnums.EventType.PrerollStart,
+			LiveEnums.EventType.PrerollStop,
+			LiveEnums.EventType.PostrollStart,
+			LiveEnums.EventType.PostrollStop,
+		};
+
 		private readonly MediaOpsPlanApi _planApi;
 		private readonly Job _job;
 		private readonly JobState _targetState;
@@ -33,6 +44,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		private readonly Live.OrchestrationJobConfiguration _liveConfiguration;
 		private readonly HashSet<Guid> _preservedEventIds = new HashSet<Guid>();
 		private readonly HashSet<Guid> _rewrittenEventIds = new HashSet<Guid>();
+		private readonly Dictionary<LiveEnums.EventType, ExistingOccurrence> _existingOccurrences = new Dictionary<LiveEnums.EventType, ExistingOccurrence>();
 		private readonly Lazy<Dictionary<long, ConnectivityLevel>> _lazyLevelsByNumber;
 		private readonly Lazy<Dictionary<Guid, Resource>> _lazyResourcesById;
 		private readonly Lazy<Dictionary<Guid, ResourcePool>> _lazyResourcePoolsById;
@@ -229,10 +241,10 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		{
 			var eventsToTrigger = new List<Live.OrchestrationEvent>();
 
-			PreserveExistingOccurrenceIfNeeded(LiveEnums.EventType.PrerollStart);
-			PreserveExistingOccurrenceIfNeeded(LiveEnums.EventType.PrerollStop);
-			PreserveExistingOccurrenceIfNeeded(LiveEnums.EventType.PostrollStart);
-			PreserveExistingOccurrenceIfNeeded(LiveEnums.EventType.PostrollStop);
+			foreach (var liveEvent in _liveConfiguration.OrchestrationEvents)
+			{
+				_existingOccurrences[liveEvent.EventType] = new ExistingOccurrence(liveEvent.ID, liveEvent.EventState, liveEvent.EventTime, HasExecuted(liveEvent));
+			}
 
 			var eventTypes = new List<LiveEnums.EventType>();
 
@@ -246,7 +258,23 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			eventTypes.Add(LiveEnums.EventType.PostrollStart);
 			eventTypes.Add(LiveEnums.EventType.PostrollStop);
 
-			var originalEvents = _liveConfiguration.OrchestrationEvents.ToDictionary(e => e.ID, e => (State: e.EventState, Time: e.EventTime));
+			var refusedEventTypes = new List<LiveEnums.EventType>();
+
+			foreach (var eventType in EventTypesInExecutionOrder)
+			{
+				switch (DecideOccurrenceAction(eventType, _currentTime))
+				{
+					case OccurrenceAction.Preserve:
+						_preservedEventIds.Add(_existingOccurrences[eventType].Id);
+						break;
+					case OccurrenceAction.Refuse when eventTypes.Contains(eventType):
+						refusedEventTypes.Add(eventType);
+						break;
+				}
+			}
+
+			ThrowIfRefused(refusedEventTypes);
+
 			var scheduledEventTypes = new List<LiveEnums.EventType>();
 
 			foreach (var eventType in eventTypes)
@@ -261,54 +289,132 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				}
 			}
 
-			RecheckScheduledEventsAtSaveTime(scheduledEventTypes, originalEvents, eventsToTrigger);
+			RecheckScheduledEventsAtSaveTime(scheduledEventTypes, eventsToTrigger);
+			EnsureImmediateEventsDoNotOvertakePendingEvents(eventsToTrigger);
 
 			return eventsToTrigger;
 		}
 
+		// Decides what to do with the occurrence that MediaOps Live already has for an event type, so that the same rules apply
+		// when the decisions are made and when they are rechecked right before saving.
+		private OccurrenceAction DecideOccurrenceAction(LiveEnums.EventType eventType, DateTimeOffset now)
+		{
+			if (!_existingOccurrences.TryGetValue(eventType, out var existing))
+			{
+				return OccurrenceAction.Rewrite;
+			}
+
+			var requestedTime = GetEventTimeForEventType(eventType);
+			var isRequestedTimeInThePast = requestedTime < now + EventMinSchTime;
+
+			if (existing.Executed)
+			{
+				// Executing it again would run the event twice. MediaOps Live may execute a scheduled event a few seconds
+				// early, so that can already have happened for an occurrence that is still in the future.
+				return existing.Time == requestedTime || isRequestedTimeInThePast ? OccurrenceAction.Preserve : OccurrenceAction.Rewrite;
+			}
+
+			if (existing.State != LiveEnums.EventState.Confirmed || !existing.Time.HasValue)
+			{
+				return OccurrenceAction.Rewrite;
+			}
+
+			var existingTime = existing.Time.Value;
+
+			// MediaOps Live does not replace the task of an occurrence that is about to be executed (the changed event
+			// would be left in Draft state with the old task and nothing would execute it) and it executes the existing
+			// occurrence as it is. That is fine when nothing needs to be executed later than that or when it is overdue,
+			// but a later time cannot be honored anymore.
+			var isAboutToBeExecuted = existingTime <= now + EventMinSchTime && existingTime > now - MissedEventGracePeriod;
+			if (isAboutToBeExecuted)
+			{
+				return requestedTime <= existingTime || (isRequestedTimeInThePast && existingTime <= now) ? OccurrenceAction.Preserve : OccurrenceAction.Refuse;
+			}
+
+			// A long overdue occurrence is left alone when its replacement is due as well, so nothing is replayed.
+			return isRequestedTimeInThePast && existingTime <= now ? OccurrenceAction.Preserve : OccurrenceAction.Rewrite;
+		}
+
+		private void ThrowIfRefused(IReadOnlyCollection<LiveEnums.EventType> refusedEventTypes)
+		{
+			if (refusedEventTypes.Count > 0)
+			{
+				throw new NotSupportedException(
+					$"Cannot synchronize the orchestration of job '{_job.Id}': the event(s) {String.Join(", ", refusedEventTypes)} are about to be executed by MediaOps Live "
+					+ "and cannot be moved to another time anymore. Nothing was saved. Synchronize the job again once the events have been executed.");
+			}
+		}
+
 		// Mapping the events can take a while, so an event that was scheduled far enough ahead when the decisions were made can
 		// have come inside the minimum scheduling time of MediaOps Live by the time it is saved, which Live rejects.
-		private void RecheckScheduledEventsAtSaveTime(
-			IEnumerable<LiveEnums.EventType> scheduledEventTypes,
-			Dictionary<Guid, (LiveEnums.EventState State, DateTimeOffset? Time)> originalEvents,
-			List<Live.OrchestrationEvent> eventsToTrigger)
+		private void RecheckScheduledEventsAtSaveTime(IEnumerable<LiveEnums.EventType> scheduledEventTypes, List<Live.OrchestrationEvent> eventsToTrigger)
 		{
 			_saveTime = _getCurrentTime();
 
-			var unsupportedEventTypes = new List<LiveEnums.EventType>();
+			var unsupportedEvents = new List<string>();
+			var refusedEventTypes = new List<LiveEnums.EventType>();
 
 			foreach (var eventType in scheduledEventTypes)
 			{
 				var liveEvent = _liveConfiguration.OrchestrationEvents.Single(e => e.EventType == eventType);
-				if (liveEvent.EventTime.Value >= _saveTime + EventMinSchTime)
-				{
-					continue;
-				}
 
-				if (originalEvents.TryGetValue(liveEvent.ID, out var original)
-					&& original.State == LiveEnums.EventState.Confirmed
-					&& original.Time == liveEvent.EventTime)
+				switch (DecideOccurrenceAction(eventType, _saveTime))
 				{
-					// The existing occurrence is unchanged and is about to be executed by MediaOps Live.
-					if (_supportsPreservingEvents)
-					{
-						_preservedEventIds.Add(liveEvent.ID);
-					}
-					else
-					{
-						unsupportedEventTypes.Add(eventType);
-					}
-				}
-				else
-				{
-					liveEvent.EventState = LiveEnums.EventState.Draft;
-					eventsToTrigger.Add(liveEvent);
+					case OccurrenceAction.Preserve:
+						if (_supportsPreservingEvents)
+						{
+							_preservedEventIds.Add(liveEvent.ID);
+						}
+						else
+						{
+							unsupportedEvents.Add($"{eventType} ({_existingOccurrences[eventType].State}, about to be executed)");
+						}
+
+						break;
+					case OccurrenceAction.Refuse:
+						refusedEventTypes.Add(eventType);
+						break;
+					default:
+						if (liveEvent.EventTime.Value < _saveTime + EventMinSchTime)
+						{
+							liveEvent.EventState = LiveEnums.EventState.Draft;
+							eventsToTrigger.Add(liveEvent);
+						}
+
+						break;
 				}
 			}
 
-			if (unsupportedEventTypes.Count > 0)
+			ThrowIfRefused(refusedEventTypes);
+
+			if (unsupportedEvents.Count > 0)
 			{
-				throw CreateUnsupportedEventsException(unsupportedEventTypes.Select(x => $"{x} (Confirmed, about to be executed)"));
+				throw CreateUnsupportedEventsException(unsupportedEvents);
+			}
+		}
+
+		// An event that is dispatched right away does not wait for the earlier events of the job that are left to the scheduler
+		// of MediaOps Live, so e.g. a stop could run before its start. Nothing is saved in that case.
+		private void EnsureImmediateEventsDoNotOvertakePendingEvents(IEnumerable<Live.OrchestrationEvent> eventsToTrigger)
+		{
+			var triggeredEventTypes = new HashSet<LiveEnums.EventType>(eventsToTrigger.Select(e => e.EventType));
+			var pendingEventTypes = EventTypesInExecutionOrder
+				.Where(t => _existingOccurrences.TryGetValue(t, out var existing)
+					&& _preservedEventIds.Contains(existing.Id)
+					&& existing.State == LiveEnums.EventState.Confirmed
+					&& !existing.Executed)
+				.ToList();
+
+			var overtakingEventTypes = EventTypesInExecutionOrder
+				.Where(t => triggeredEventTypes.Contains(t) && pendingEventTypes.Any(p => Array.IndexOf(EventTypesInExecutionOrder, p) < Array.IndexOf(EventTypesInExecutionOrder, t)))
+				.ToList();
+
+			if (overtakingEventTypes.Count > 0)
+			{
+				throw new NotSupportedException(
+					$"Cannot synchronize the orchestration of job '{_job.Id}': the event(s) {String.Join(", ", overtakingEventTypes)} would be executed right away "
+					+ $"while the earlier event(s) {String.Join(", ", pendingEventTypes)} are still waiting for MediaOps Live to execute them. "
+					+ "Nothing was saved. Synchronize the job again once the earlier events have been executed.");
 			}
 		}
 
@@ -352,28 +458,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				+ "and it cannot preserve them. Nothing was saved. Update MediaOps Live to a version that supports preserving events.");
 		}
 
-		private void PreserveExistingOccurrenceIfNeeded(LiveEnums.EventType eventType)
-		{
-			if (!IsEventInThePast(eventType))
-			{
-				return;
-			}
-
-			var existingEvent = _liveConfiguration.OrchestrationEvents.SingleOrDefault(e => e.EventType == eventType);
-			if (existingEvent == null)
-			{
-				return;
-			}
-
-			if (DidEventAlreadyTrigger(eventType)
-				|| (existingEvent.EventState == LiveEnums.EventState.Confirmed
-					&& existingEvent.EventTime.HasValue
-					&& (existingEvent.EventTime.Value <= _currentTime || existingEvent.EventTime.Value == GetEventTimeForEventType(eventType))))
-			{
-				_preservedEventIds.Add(existingEvent.ID);
-			}
-		}
-
 		private void CancelEventsIfNotAlreadyTriggered()
 		{
 			CancelEventIfNotAlreadyTriggered(LiveEnums.EventType.PrerollStart);
@@ -402,11 +486,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 			if (IsEventInThePast(eventType))
 			{
-				if (DidEventAlreadyTrigger(eventType))
-				{
-					return false;
-				}
-
 				// The event is in the past and did not trigger yet, so it is put in Draft state to trigger it immediately.
 				liveEvent = SetEventConfig(eventType, LiveEnums.EventState.Draft);
 				return true;
@@ -772,11 +851,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		private bool DidEventAlreadyTrigger(LiveEnums.EventType eventType)
 		{
 			var liveEventConfig = _liveConfiguration.OrchestrationEvents.SingleOrDefault(e => e.EventType == eventType);
-			if (liveEventConfig == null)
-			{
-				return false;
-			}
+			return liveEventConfig != null && HasExecuted(liveEventConfig);
+		}
 
+		private static bool HasExecuted(Live.OrchestrationEventConfiguration liveEventConfig)
+		{
 			if (liveEventConfig.EventState == LiveEnums.EventState.Completed
 				|| liveEventConfig.EventState == LiveEnums.EventState.Failed
 				|| liveEventConfig.EventState == LiveEnums.EventState.Configuring)
@@ -873,6 +952,32 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 		// The preserving save only exists in newer MediaOps Live versions. It is called from a method of its own that is never
 		// inlined, so that older versions, which lack it, can still JIT-compile and run every other method of this handler.
+		private enum OccurrenceAction
+		{
+			Rewrite,
+			Preserve,
+			Refuse,
+		}
+
+		private sealed class ExistingOccurrence
+		{
+			internal ExistingOccurrence(Guid id, LiveEnums.EventState state, DateTimeOffset? time, bool executed)
+			{
+				Id = id;
+				State = state;
+				Time = time;
+				Executed = executed;
+			}
+
+			internal Guid Id { get; }
+
+			internal LiveEnums.EventState State { get; }
+
+			internal DateTimeOffset? Time { get; }
+
+			internal bool Executed { get; }
+		}
+
 		private static class PreservingSave
 		{
 			private const string MethodName = "SaveOrchestrationJobConfigurationPreservingEvents";
