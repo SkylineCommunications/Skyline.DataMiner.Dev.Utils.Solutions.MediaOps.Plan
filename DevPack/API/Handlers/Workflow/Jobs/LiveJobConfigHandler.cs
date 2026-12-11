@@ -23,8 +23,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	{
 		private static readonly TimeSpan EventMinSchTime = TimeSpan.FromSeconds(5);
 
-		// Newer MediaOps Live versions fail a scheduled event that is still waiting this long after its time instead of executing it.
-		private static readonly TimeSpan MissedEventGracePeriod = TimeSpan.FromMinutes(5);
+		// How MediaOps Live recognizes its own scheduler tasks (description, script and the parameters of that script).
+		private const string LiveEventTaskDescription = "MediaOps Live Orchestration Event";
+		private const string LiveEventScriptName = "ORC-AS-EventOrchestration";
+		private const int LiveEventIdsParameter = 2;
+		private const int LiveScheduledTimeParameter = 3;
 
 		private static readonly LiveEnums.EventType[] EventTypesInExecutionOrder =
 		{
@@ -40,28 +43,26 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		private readonly DateTimeOffset _currentTime;
 		private readonly Func<DateTimeOffset> _getCurrentTime;
 		private readonly bool _supportsPreservingEvents;
-		private readonly bool _failsMissedEvents;
 		private readonly JobReferenceResolver _referenceResolver;
 		private readonly ReferenceDefinitionCache _referenceDefinitions;
 		private readonly Live.OrchestrationJobConfiguration _liveConfiguration;
 		private readonly HashSet<Guid> _preservedEventIds = new HashSet<Guid>();
 		private readonly HashSet<Guid> _rewrittenEventIds = new HashSet<Guid>();
 		private readonly Dictionary<LiveEnums.EventType, ExistingOccurrence> _existingOccurrences = new Dictionary<LiveEnums.EventType, ExistingOccurrence>();
-		private readonly Dictionary<int, IReadOnlyCollection<IDmsSchedulerTask>> _schedulerTasksByAgent = new Dictionary<int, IReadOnlyCollection<IDmsSchedulerTask>>();
 		private readonly Lazy<Dictionary<long, ConnectivityLevel>> _lazyLevelsByNumber;
 		private readonly Lazy<Dictionary<Guid, Resource>> _lazyResourcesById;
 		private readonly Lazy<Dictionary<Guid, ResourcePool>> _lazyResourcePoolsById;
 
 		private DateTimeOffset _saveTime;
+		private List<LiveSchedulerTask> _liveSchedulerTasks;
 
-		private LiveJobConfigHandler(MediaOpsPlanApi planApi, Job job, JobState targetState, ReferenceDefinitionCache referenceDefinitions, Func<DateTimeOffset> getCurrentTime, bool supportsPreservingEvents, bool failsMissedEvents)
+		private LiveJobConfigHandler(MediaOpsPlanApi planApi, Job job, JobState targetState, ReferenceDefinitionCache referenceDefinitions, Func<DateTimeOffset> getCurrentTime, bool supportsPreservingEvents)
 		{
 			_planApi = planApi ?? throw new ArgumentNullException(nameof(planApi));
 			_job = job ?? throw new ArgumentNullException(nameof(job));
 			_targetState = targetState;
 			_getCurrentTime = getCurrentTime ?? throw new ArgumentNullException(nameof(getCurrentTime));
 			_supportsPreservingEvents = supportsPreservingEvents;
-			_failsMissedEvents = failsMissedEvents;
 
 			_referenceDefinitions = referenceDefinitions ?? new ReferenceDefinitionCache(planApi);
 			_referenceResolver = new JobReferenceResolver(planApi, job, _referenceDefinitions);
@@ -85,9 +86,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 		// getCurrentTime is evaluated after the Live configuration was loaded and again right before it is saved, because
 		// mapping the events can take long enough to bring an event inside the minimum scheduling time of MediaOps Live.
-		// supportsPreservingEvents and failsMissedEvents override the detection of what the installed MediaOps Live version supports:
-		// saving while preserving events and failing (instead of executing) an event that is overdue for longer than the grace period.
-		internal static void SetLiveJobConfigForJob(MediaOpsPlanApi planApi, Job job, JobState targetState, ReferenceDefinitionCache referenceDefinitions, Func<DateTimeOffset> getCurrentTime, bool? supportsPreservingEvents = null, bool? failsMissedEvents = null)
+		// supportsPreservingEvents overrides the detection of whether the installed MediaOps Live version can save while preserving events.
+		internal static void SetLiveJobConfigForJob(MediaOpsPlanApi planApi, Job job, JobState targetState, ReferenceDefinitionCache referenceDefinitions, Func<DateTimeOffset> getCurrentTime, bool? supportsPreservingEvents = null)
 		{
 			if (planApi == null)
 			{
@@ -105,7 +105,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				return;
 			}
 
-			var handler = new LiveJobConfigHandler(planApi, job, targetState, referenceDefinitions, getCurrentTime, supportsPreservingEvents ?? PreservingSave.IsSupported, failsMissedEvents ?? MissedEventFailure.IsSupported);
+			var handler = new LiveJobConfigHandler(planApi, job, targetState, referenceDefinitions, getCurrentTime, supportsPreservingEvents ?? PreservingSave.IsSupported);
 			handler.ScheduleOrTriggerEvents();
 		}
 
@@ -236,6 +236,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				_planApi.LiveApi.Orchestration.SaveOrchestrationJobConfiguration(_liveConfiguration);
 			}
 
+			EnsureSavedEventsDoNotKeepTheirOldSchedulerTask(eventsToTrigger);
+
 			if (eventsToTrigger.Any())
 			{
 				_planApi.LiveApi.Orchestration.ExecuteEventsNowInBackground(eventsToTrigger);
@@ -275,6 +277,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			// The final plan is made from the occurrences that were loaded and the time of saving: by then, an occurrence that
 			// could still be replaced can be about to be executed, and an event that was scheduled can have to be triggered.
 			_saveTime = _getCurrentTime();
+			_liveSchedulerTasks = null;
 			plan = PlanOccurrences(_saveTime);
 			ThrowIfRefused(eventTypes, plan);
 
@@ -338,61 +341,65 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			{
 				// Executing it again would run the event twice. MediaOps Live may execute a scheduled event a few seconds
 				// early, so that can already have happened for an occurrence that is still in the future.
-				return existing.Time == requestedTime || isRequestedTimeInThePast ? OccurrenceAction.Preserve : OccurrenceAction.Rewrite;
-			}
-
-			if (existing.State != LiveEnums.EventState.Confirmed || !existing.Time.HasValue)
-			{
-				return OccurrenceAction.Rewrite;
-			}
-
-			var existingTime = existing.Time.Value;
-
-			if (existingTime <= now + EventMinSchTime)
-			{
-				// The occurrence is due, and nothing needs to be executed later than that or it is overdue: executing it as it is
-				// is fine. A later time cannot be honored anymore while its scheduler task is still there.
-				if (requestedTime <= existingTime || (isRequestedTimeInThePast && existingTime <= now))
+				if (existing.Time == requestedTime || isRequestedTimeInThePast)
 				{
 					return OccurrenceAction.Preserve;
 				}
-
-				return IsOwnedByDueSchedulerTask(existing, now) ? OccurrenceAction.Refuse : OccurrenceAction.Rewrite;
+			}
+			else if (existing.State == LiveEnums.EventState.Confirmed && existing.Time.HasValue && existing.Time.Value <= now + EventMinSchTime
+				&& (requestedTime <= existing.Time.Value || (isRequestedTimeInThePast && existing.Time.Value <= now)))
+			{
+				// The occurrence is due, and nothing needs to be executed later than that or it is overdue: executing it as it is is fine.
+				return OccurrenceAction.Preserve;
 			}
 
-			return requestedTime != existingTime && IsOwnedByDueSchedulerTask(existing, now) ? OccurrenceAction.Refuse : OccurrenceAction.Rewrite;
+			return IsBlockedByLiveSchedulerTask(existing, requestedTime, now) ? OccurrenceAction.Refuse : OccurrenceAction.Rewrite;
 		}
 
-		// MediaOps Live does not replace the scheduler task of an event when that task is due, whatever its age: the changed event
-		// would be left behind with the old task, which does not execute it anymore (Confirmed), or it would be marked as handed off
-		// without being executed (Draft). A task that is gone, or a reference that is stale, does not hold it back.
-		private bool IsOwnedByDueSchedulerTask(ExistingOccurrence existing, DateTimeOffset now)
+		// Rewriting an occurrence makes MediaOps Live replace its scheduler task, which it cannot do in two cases that leave the
+		// event without a working task or executing at the wrong time, whatever the state of the event and its age:
+		// - The task that the event references is due (within the minimum scheduling time, or overdue): MediaOps Live keeps that task
+		//   and does not schedule the changed event (Confirmed), or marks it as handed off without executing it (Draft).
+		// - A task of the older, ID-only kind (without a scheduled time) still lists the event and is not the referenced one, so it is
+		//   not removed. Such a callback executes whatever state the event has then, so it could run the replacement early.
+		// A reference to a task that no longer exists, or to a task that MediaOps Live does not recognize as its own, is cleared by MediaOps Live.
+		private bool IsBlockedByLiveSchedulerTask(ExistingOccurrence existing, DateTimeOffset requestedTime, DateTimeOffset now)
 		{
-			if (!existing.SchedulerAgentId.HasValue || !existing.SchedulerTaskId.HasValue)
+			return GetLiveSchedulerTasks().Any(task =>
 			{
-				return false;
-			}
+				var isDue = task.StartTime <= now + EventMinSchTime;
+				if (task.AgentId == existing.SchedulerAgentId && task.TaskId == existing.SchedulerTaskId)
+				{
+					return isDue;
+				}
 
-			var agentId = existing.SchedulerAgentId.Value;
-			var task = GetSchedulerTasks(agentId).FirstOrDefault(t => t.Id == existing.SchedulerTaskId.Value && t.HandlingAgentId == agentId);
-			if (task == null)
-			{
-				return false;
-			}
-
-			var taskTime = new DateTimeOffset(DateTime.SpecifyKind(task.StartTime, DateTimeKind.Local));
-			return taskTime <= now + EventMinSchTime;
+				return !task.IsTimestamped && task.EventIds.Contains(existing.Id) && (isDue || task.StartTime != requestedTime);
+			});
 		}
 
-		private IReadOnlyCollection<IDmsSchedulerTask> GetSchedulerTasks(int agentId)
+		// The scheduler tasks that MediaOps Live recognizes as its own event tasks, identified the way it does it.
+		private List<LiveSchedulerTask> GetLiveSchedulerTasks()
 		{
-			if (!_schedulerTasksByAgent.TryGetValue(agentId, out var tasks))
+			if (_liveSchedulerTasks != null)
 			{
-				var dms = _planApi.CoreHelpers.Dms;
-				tasks = dms.AgentExists(agentId) ? dms.GetAgent(agentId).Scheduler.GetTasks().ToList() : new List<IDmsSchedulerTask>();
-				_schedulerTasksByAgent[agentId] = tasks;
+				return _liveSchedulerTasks;
 			}
 
+			var tasks = new List<LiveSchedulerTask>();
+			var seen = new HashSet<string>();
+
+			foreach (var agent in _planApi.CoreHelpers.Dms.GetAgents())
+			{
+				foreach (var schedulerTask in agent.Scheduler.GetTasks().Where(t => t.HandlingAgentId == agent.Id))
+				{
+					if (seen.Add(agent.Id + "/" + schedulerTask.Id) && LiveSchedulerTask.TryParse(schedulerTask, out var task))
+					{
+						tasks.Add(task);
+					}
+				}
+			}
+
+			_liveSchedulerTasks = tasks;
 			return tasks;
 		}
 
@@ -402,14 +409,55 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			if (refusedEventTypes.Count > 0)
 			{
 				throw new NotSupportedException(
-					$"Cannot synchronize the orchestration of job '{_job.Id}': the event(s) {String.Join(", ", refusedEventTypes)} are still owned by a due scheduler task of MediaOps Live "
-					+ "and cannot be moved to another time. Nothing was saved. Synchronize the job again once the events have been executed.");
+					$"Cannot synchronize the orchestration of job '{_job.Id}': the event(s) {String.Join(", ", refusedEventTypes)} cannot be moved safely because MediaOps Live keeps a "
+					+ "scheduler task of them that it does not replace (a due task, or an older callback that only identifies the event). Nothing was saved. "
+					+ "Synchronize the job again once that task has been executed or removed.");
+			}
+		}
+
+		// MediaOps Live checks whether the scheduler task of a changed event is due against its own clock while it saves, which can be
+		// a moment after Plan's last check. It then keeps the old task and saves the changed event anyway without reporting anything:
+		// a Confirmed event stays behind with a task at another time, and a Draft event that has to be dispatched is marked as handed off
+		// but is skipped by the dispatch. Nothing is dispatched then, so that the events that are still fine are not run out of order,
+		// and the problem is reported instead of being lost. Plan cannot repair this: MediaOps Live offers no way to replace a task that
+		// it considers due.
+		private void EnsureSavedEventsDoNotKeepTheirOldSchedulerTask(IEnumerable<Live.OrchestrationEvent> eventsToTrigger)
+		{
+			if (_targetState != JobState.Confirmed && _targetState != JobState.Running)
+			{
+				return;
+			}
+
+			var eventsWithOldTask = _existingOccurrences.Values.Where(e => e.SchedulerTaskId.HasValue && _rewrittenEventIds.Contains(e.Id)).Select(e => e.Id).ToHashSet();
+			if (eventsWithOldTask.Count == 0)
+			{
+				return;
+			}
+
+			var triggeredEventIds = new HashSet<Guid>(eventsToTrigger.Select(e => e.ID));
+			var savedConfiguration = _planApi.LiveApi.Orchestration.GetOrCreateNewOrchestrationJobConfiguration(_job.Id.ToString());
+			_liveSchedulerTasks = null;
+
+			var staleEvents = savedConfiguration.OrchestrationEvents
+				.Where(e => eventsWithOldTask.Contains(e.ID) && e.SchedulerReference != null)
+				.Where(e => triggeredEventIds.Contains(e.ID)
+					|| !GetLiveSchedulerTasks().Any(t => t.AgentId == e.SchedulerReference.DmaId && t.TaskId == e.SchedulerReference.TaskId && t.StartTime == e.EventTime))
+				.Select(e => $"{e.EventType} ({e.EventState})")
+				.ToList();
+
+			if (staleEvents.Count > 0)
+			{
+				throw new InvalidOperationException(
+					$"The orchestration of job '{_job.Id}' was saved only partially: the scheduler task of the event(s) {String.Join(", ", staleEvents)} became due while MediaOps Live was saving, "
+					+ "so it kept the old task instead of replacing it. Those events will not be executed at their new time and nothing was dispatched. "
+					+ "Plan cannot repair this: check the event(s) in MediaOps Live before synchronizing the job again.");
 			}
 		}
 
 		// An event that is dispatched right away does not wait for the earlier events of the job that are left to the scheduler
-		// of MediaOps Live, so e.g. a stop could run before its start. Nothing is saved in that case. An earlier event that cannot
-		// be executed anymore does not hold the later event back.
+		// of MediaOps Live, so e.g. a stop could run before its start. Nothing is saved in that case. Only an earlier event that is
+		// known to be finished (Completed, Failed, being executed) does not hold the later event back: how long an event is overdue
+		// does not show that its callback cannot still execute it.
 		private void EnsureImmediateEventsDoNotOvertakePendingEvents(IEnumerable<Live.OrchestrationEvent> eventsToTrigger)
 		{
 			var triggeredEventTypes = new HashSet<LiveEnums.EventType>(eventsToTrigger.Select(e => e.EventType));
@@ -417,8 +465,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				.Where(t => _existingOccurrences.TryGetValue(t, out var existing)
 					&& _preservedEventIds.Contains(existing.Id)
 					&& existing.State == LiveEnums.EventState.Confirmed
-					&& !existing.Executed
-					&& !IsDemonstrablyMissed(existing))
+					&& !existing.Executed)
 				.ToList();
 
 			var overtakingEventTypes = EventTypesInExecutionOrder
@@ -432,13 +479,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 					+ $"while the earlier event(s) {String.Join(", ", pendingEventTypes)} are still waiting for MediaOps Live to execute them. "
 					+ "Nothing was saved. Synchronize the job again once the earlier events have been executed.");
 			}
-		}
-
-		// A Confirmed event that is overdue for longer than the grace period is failed by newer MediaOps Live versions, both when its
-		// timestamped scheduler callback arrives and by their periodic check, so it can only be executed by an older version.
-		private bool IsDemonstrablyMissed(ExistingOccurrence existing)
-		{
-			return _failsMissedEvents && existing.Time.HasValue && existing.Time.Value < _saveTime - MissedEventGracePeriod;
 		}
 
 		// Older MediaOps Live versions rewrite every event of the job when saving, including those that are left untouched here,
@@ -966,6 +1006,67 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			Refuse,
 		}
 
+		private sealed class LiveSchedulerTask
+		{
+			private LiveSchedulerTask(int agentId, int taskId, DateTimeOffset startTime, HashSet<Guid> eventIds, bool isTimestamped)
+			{
+				AgentId = agentId;
+				TaskId = taskId;
+				StartTime = startTime;
+				EventIds = eventIds;
+				IsTimestamped = isTimestamped;
+			}
+
+			internal int AgentId { get; }
+
+			internal int TaskId { get; }
+
+			internal DateTimeOffset StartTime { get; }
+
+			internal HashSet<Guid> EventIds { get; }
+
+			// Tasks of older MediaOps Live versions only identify their events. Newer ones also carry the time they were scheduled for.
+			internal bool IsTimestamped { get; }
+
+			internal static bool TryParse(IDmsSchedulerTask schedulerTask, out LiveSchedulerTask task)
+			{
+				task = null;
+
+				if (schedulerTask.Description != LiveEventTaskDescription)
+				{
+					return false;
+				}
+
+				var action = schedulerTask.Actions.OfType<IDmsSchedulerScriptAction>().FirstOrDefault(a => a.ScriptName == LiveEventScriptName);
+				if (action == null || !action.Parameters.TryGetValue(LiveEventIdsParameter, out var eventIdsJson))
+				{
+					return false;
+				}
+
+				List<Guid> eventIds;
+				try
+				{
+					eventIds = SecureNewtonsoftDeserialization.DeserializeObject<List<Guid>>(eventIdsJson);
+				}
+				catch (Exception)
+				{
+					return false;
+				}
+
+				if (eventIds == null)
+				{
+					return false;
+				}
+
+				var startTime = new DateTimeOffset(DateTime.SpecifyKind(schedulerTask.StartTime, DateTimeKind.Local));
+				var isTimestamped = action.Parameters.TryGetValue(LiveScheduledTimeParameter, out var scheduledTicks)
+					&& scheduledTicks == startTime.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture);
+
+				task = new LiveSchedulerTask(schedulerTask.HandlingAgentId, schedulerTask.Id, startTime, new HashSet<Guid>(eventIds), isTimestamped);
+				return true;
+			}
+		}
+
 		private sealed class ExistingOccurrence
 		{
 			internal ExistingOccurrence(Guid id, LiveEnums.EventState state, DateTimeOffset? time, bool executed, int? schedulerAgentId, int? schedulerTaskId)
@@ -989,31 +1090,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			internal int? SchedulerAgentId { get; }
 
 			internal int? SchedulerTaskId { get; }
-		}
-
-		// Newer MediaOps Live versions execute the event of a scheduler task through a timestamped callback, which fails a Confirmed event
-		// instead of executing it once it is overdue for too long. Older versions have no such callback, so nothing is known about when
-		// they stop executing an overdue event.
-		private static class MissedEventFailure
-		{
-			private const string MethodName = "ExecuteScheduledEvents";
-
-			private static readonly Lazy<bool> IsSupportedLazy = new Lazy<bool>(DetectSupport);
-
-			internal static bool IsSupported => IsSupportedLazy.Value;
-
-			private static bool DetectSupport()
-			{
-				var orchestrationType = typeof(IMediaOpsLiveApi).GetProperty(nameof(IMediaOpsLiveApi.Orchestration))?.PropertyType;
-				if (orchestrationType == null)
-				{
-					return false;
-				}
-
-				return orchestrationType.GetMethods()
-					.Concat(orchestrationType.GetInterfaces().SelectMany(x => x.GetMethods()))
-					.Any(x => x.Name == MethodName);
-			}
 		}
 
 		// The preserving save only exists in newer MediaOps Live versions. It is called from a method of its own that is never
