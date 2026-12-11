@@ -28,6 +28,7 @@
 		private readonly ReferenceDefinitionCache referenceDefinitions;
 
 		private readonly HashSet<Guid> jobIdsWithCoreChanges = new HashSet<Guid>();
+		private JobState synchronizationPreviousState;
 
 		// The jobs this call moved to Running because their reservation was Ongoing, with their Running instance.
 		private readonly Dictionary<Guid, DomJob> domJobsMovedToRunningById = new Dictionary<Guid, DomJob>();
@@ -152,6 +153,104 @@
 			result = new DomInstanceBulkOperationResult<DomJob>(handler.SuccessfulItems, handler.UnsuccessfulItems, handler.TraceDataPerItem);
 
 			return !result.HasFailures;
+		}
+
+		internal static bool TrySynchronizeState(MediaOpsPlanApi planApi, Job job, bool requireLock, out JobState previousState, out DomInstanceBulkOperationResult<DomJob> result)
+		{
+			var handler = new DomJobHandler(planApi);
+			handler.SynchronizeState(job, requireLock);
+			previousState = handler.synchronizationPreviousState;
+			result = new DomInstanceBulkOperationResult<DomJob>(handler.SuccessfulItems, handler.UnsuccessfulItems, handler.TraceDataPerItem);
+			return !result.HasFailures;
+		}
+
+		private void SynchronizeState(Job job, bool requireLock)
+		{
+			if (!requireLock && job.State != JobState.Confirmed && job.State != JobState.Running)
+			{
+				synchronizationPreviousState = job.State;
+				ReportSuccess(job.OriginalInstance);
+				return;
+			}
+
+			var lockResult = planApi.LockManager.LockAndExecute([job], SynchronizeStateLocked);
+			ReportError(lockResult);
+		}
+
+		private void SynchronizeStateLocked(ICollection<Job> jobs)
+		{
+			var job = jobs.Single();
+			var stored = planApi.DomHelpers.SlcWorkflowHelper.GetJobs([job.Id]).FirstOrDefault();
+			if (stored == null)
+			{
+				ReportError(job.Id, new JobNotFoundError { Id = job.Id, ErrorMessage = $"Job with ID '{job.Id}' no longer exists." });
+				return;
+			}
+
+			synchronizationPreviousState = EnumExtensions.MapEnum<Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum, JobState>(stored.Status);
+			var state = stored.Status;
+			var confirmed = Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Confirmed;
+			var running = Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Running;
+			var completed = Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Completed;
+			if (state != confirmed && state != running)
+			{
+				ReportSuccess(stored);
+				return;
+			}
+
+			var reservations = JobReservationLookup.GetReservationsByJobId(planApi, [job.Id]);
+			if (!reservations.TryGetValue(job.Id, out var matches) || matches.Count != 1)
+			{
+				ReportError(job.Id, new JobReservationNotFoundError
+				{
+					Id = job.Id,
+					ErrorMessage = $"Expected exactly one core reservation for job '{job.Id}', but found {(matches?.Count ?? 0)}.",
+				});
+				return;
+			}
+
+			var reservation = matches[0];
+			var now = DateTime.UtcNow;
+			if ((reservation.Status == Net.Messages.ReservationStatus.Confirmed && state != confirmed)
+				|| (reservation.Status != Net.Messages.ReservationStatus.Confirmed
+					&& reservation.Status != Net.Messages.ReservationStatus.Ongoing
+					&& reservation.Status != Net.Messages.ReservationStatus.Ended
+					&& reservation.Status != Net.Messages.ReservationStatus.Interrupted)
+				|| (reservation.Status == Net.Messages.ReservationStatus.Interrupted && state == running && reservation.TimeRange.Start > now))
+			{
+				ReportError(job.Id, new JobInvalidStateError
+				{
+					Id = job.Id,
+					ErrorMessage = $"Cannot reconcile job '{job.Id}' in state '{state}' with reservation state '{reservation.Status}'.",
+				});
+				return;
+			}
+
+			var ended = reservation.Status == Net.Messages.ReservationStatus.Ended
+				|| (reservation.Status == Net.Messages.ReservationStatus.Ongoing && reservation.TimeRange.Stop <= now + CoreJobHandler.ReservationEndTolerance)
+				|| (reservation.Status == Net.Messages.ReservationStatus.Interrupted && reservation.TimeRange.Stop <= now);
+			var started = ended || reservation.Status == Net.Messages.ReservationStatus.Ongoing
+				|| (reservation.Status == Net.Messages.ReservationStatus.Interrupted && reservation.TimeRange.Start <= now);
+
+			if (state == confirmed && started)
+			{
+				if (!TryTransitionDomJob(stored, Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.Transitions.Confirmed_To_Running, [running, completed], out stored, out var error))
+				{
+					ReportError(job.Id, new JobInvalidStateError { Id = job.Id, ErrorMessage = $"Failed to synchronize job to Running: {error}" });
+					return;
+				}
+			}
+
+			if (stored.Status == running && ended)
+			{
+				if (!TryTransitionDomJob(stored, Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.Transitions.Running_To_Completed, [completed], out stored, out var error))
+				{
+					ReportError(job.Id, new JobInvalidStateError { Id = job.Id, ErrorMessage = $"Failed to synchronize job to Completed: {error}" });
+					return;
+				}
+			}
+
+			ReportSuccess(stored);
 		}
 
 		internal static bool TryStop(MediaOpsPlanApi planApi, ICollection<Job> apiJobs, out DomInstanceBulkOperationResult<DomJob> result, JobStopOptions options = null)
@@ -2702,7 +2801,7 @@
 
 				try
 				{
-					LiveJobConfigHandler.SetLiveJobConfigForJob(planApi, job, state, referenceDefinitions, currentTime);
+					LiveJobConfigHandler.SetLiveJobConfigForJob(planApi, job, state, referenceDefinitions, () => DateTimeOffset.UtcNow);
 				}
 				catch (Exception ex)
 				{

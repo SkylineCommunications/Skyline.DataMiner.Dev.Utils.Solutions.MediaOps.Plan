@@ -41,6 +41,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		private const string WorkflowModuleId = "(slc)workflow";
 		private const string RelationshipsModuleId = "(slc)relationships";
 
+		// Name of the Skyline Lock Manager element MediaOps Live uses to coordinate orchestration events.
+		private const string LiveLockManagerElementName = "MOL Lock Manager";
+
 		private const string GenericCameraProtocolName = "Generic Camera";
 
 		/// <summary>
@@ -90,6 +93,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 				},
 			});
 
+			dms.AddLockManagerElement(LiveLockManagerElementName, elementId: 2);
 			dms.AddScript(LiveConstants.OrchestrationScriptName, OrchestrationScriptFolder);
 			dms.AddScript(LiveConstants.OrchestrationSlidingWindowSchedulerScriptName, OrchestrationScriptFolder);
 

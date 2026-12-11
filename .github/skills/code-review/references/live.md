@@ -25,6 +25,7 @@ The compiled Live dependency, installed Live application and mediation/device co
 - Live is optional for Plan, and Plan is optional for Live. Verify the reached `IsInstalled`/registration checks. A deployed fallback DLL is not an installed application.
 - Plan job IDs are used as Live job references by the integration, but Live jobs are independently usable. Not every Live event belongs to a Plan job.
 - `LiveJobConfigHandler` maps timing, nodes, configuration and references into events. Inspect affected lifecycle states, existing/already-triggered events and rescheduling; do not infer behavior from one creation branch.
+- When reviewing [orchestration state](../../../../Documentation/Advanced%20Topics.md#orchestration-state), distinguish preserving an already-due Confirmed event from triggering it again. A preserved event is not evidence that it ran; check deliberate rescheduling separately.
 - Lightweight event/job objects and full configuration objects have different read/update contracts. Use the actual path before claiming configuration was lost.
 - Live's `.Plan` helper reports orchestration outcomes. Plan solution core-scheduling callbacks handle running/completed transitions. Trace both before alleging a missing lifecycle update.
 - Cancellation, return to tentative, reconfirmation, running graph edits and completion can require different event handling. Not every save must recreate/resave all events.

@@ -82,5 +82,39 @@ namespace RT_MediaOps.Plan.Simulation
 			var levelDefinition = helper.DomDefinitions.ReadAll().Single(x => x.Name == "Level");
 			Assert.AreEqual(3, helper.DomInstances.ReadAll().Count(x => x.DomDefinitionId.Equals(levelDefinition.ID)));
 		}
+
+		[TestMethod]
+		public void AddElement_LiveEnabledSimulationCreatingMoreElements_NeverReusesTheLockManagerElementIds()
+		{
+			var dms = MediaOpsPlanSimulation.Create(installMediaOpsLive: true);
+			var connection = dms.CreateConnection();
+
+			var created = Enumerable.Range(0, 3)
+				.Select(i => ((AddElementResponseMessage)connection.HandleSingleResponseMessage(new AddElementMessage { DataMinerID = 1, ElementName = "Dynamic " + i, ProtocolName = "Protocol", ProtocolVersion = "Production" })).NewID)
+				.ToList();
+
+			Assert.AreEqual(3, created.Distinct().Count());
+			CollectionAssert.DoesNotContain(created, 1, "Expected the MOP Lock Manager element at 1/1 to be left alone.");
+			CollectionAssert.DoesNotContain(created, 2, "Expected the MOL Lock Manager element at 1/2 to be left alone.");
+
+			Assert.AreEqual("MOP Lock Manager", ((ElementInfoEventMessage)connection.HandleSingleResponseMessage(new GetElementByIDMessage(1, 1))).Name);
+			Assert.AreEqual("MOL Lock Manager", ((ElementInfoEventMessage)connection.HandleSingleResponseMessage(new GetElementByIDMessage(1, 2))).Name);
+			foreach (var id in created)
+			{
+				Assert.AreEqual("Dynamic " + created.IndexOf(id), ((ElementInfoEventMessage)connection.HandleSingleResponseMessage(new GetElementByIDMessage(1, id))).Name);
+			}
+		}
+
+		[TestMethod]
+		public void AddElement_IdAlreadyRegisteredOrHandedOut_Throws()
+		{
+			var dms = MediaOpsPlanSimulation.Create(installMediaOpsLive: true);
+			var connection = dms.CreateConnection();
+			var dynamicId = ((AddElementResponseMessage)connection.HandleSingleResponseMessage(new AddElementMessage { DataMinerID = 1, ElementName = "Dynamic", ProtocolName = "Protocol", ProtocolVersion = "Production" })).NewID;
+
+			Assert.ThrowsException<InvalidOperationException>(() => dms.AddElement("Duplicate of the lock manager", elementId: 2));
+			Assert.ThrowsException<InvalidOperationException>(() => dms.AddElement("Duplicate of the dynamic element", elementId: dynamicId));
+			dms.AddElement("Same element ID on another agent", dmaId: 2, elementId: 2);
+		}
 	}
 }
