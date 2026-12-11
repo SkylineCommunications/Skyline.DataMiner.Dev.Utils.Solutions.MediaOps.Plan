@@ -59,9 +59,6 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		{
 			responses = Array.Empty<DMSMessage>();
 
-			// A failure on the timer thread has no caller to be reported to, so it is reported by the next request.
-			Interlocked.Exchange(ref _expiryFailure, null)?.Throw();
-
 			if (message.DataMinerID != _element.DmaId || message.ElId != _element.ElementId)
 			{
 				return false;
@@ -70,6 +67,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 			switch (message.ParameterId)
 			{
 				case RequestParameterId:
+					// A failure on the timer thread has no caller, so report it to the next lock request.
+					Interlocked.Exchange(ref _expiryFailure, null)?.Throw();
 					lock (_syncRoot)
 					{
 						ReleaseExpiredLocks();
@@ -113,28 +112,25 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 
 		private static void OnExpiryTimer(object state)
 		{
-			if (((WeakReference<SimulatedLockManager>)state).TryGetTarget(out var lockManager))
+			if (!((WeakReference<SimulatedLockManager>)state).TryGetTarget(out var lockManager))
 			{
-				lockManager.ReleaseExpiredLocksAndNotify();
+				return;
 			}
-		}
 
-		private void ReleaseExpiredLocksAndNotify()
-		{
 			try
 			{
-				lock (_syncRoot)
+				lock (lockManager._syncRoot)
 				{
-					ReleaseExpiredLocks();
-					ScheduleNextExpiry();
+					lockManager.ReleaseExpiredLocks();
+					lockManager.ScheduleNextExpiry();
 				}
 
-				PublishUnlockedObjects();
+				lockManager.PublishUnlockedObjects();
 			}
 			catch (Exception ex)
 			{
 				// Runs on a thread pool thread, where an unhandled exception would take down the test host.
-				Interlocked.Exchange(ref _expiryFailure, ExceptionDispatchInfo.Capture(ex));
+				Interlocked.Exchange(ref lockManager._expiryFailure, ExceptionDispatchInfo.Capture(ex));
 			}
 		}
 
