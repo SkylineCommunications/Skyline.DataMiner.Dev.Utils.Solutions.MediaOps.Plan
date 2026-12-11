@@ -43,6 +43,8 @@ This skill and its `references/` documents are maintained guidance, not evidence
 2. Review every file under `references/`, not only the domain pages selected for the review. Validate repository paths, ownership and branch rules, API/dependency claims, test/CI commands and external source pointers against their current authoritative sources. Do not use a reference document to verify its own claims.
 3. If the PR makes guidance stale, report the smallest necessary documentation update as a finding. For pre-existing drift, add a concise `Skill-reference maintenance` note outside the PR findings; do not attribute it to the PR. If access prevents validation, mark that freshness scope blocked and the review incomplete.
 
+On follow-up reviews, recheck references affected by the new delta and any previously blocked checks. Do not repeat unchanged findings or maintenance notes.
+
 ## First-review completion gate
 
 Review the full base-to-head semantic diff, including removals, callers, public interfaces/defaults, configuration, serialized contracts, persisted mappings, package contents and dependency versions. Formatting, behavior-preserving moves and unchanged pre-existing behavior are context; do not report historical defects or coverage debt. A new caller exposing an old limitation is reviewable through that new use and its consequence.
@@ -63,7 +65,7 @@ Publish all substantiated findings together only after this gate. No sampling, e
 
 ## Concise, actionable findings
 
-Report only concrete defects introduced by the reviewed changes or specific testing-gate violations:
+Report only concrete defects introduced by the reviewed changes, specific testing-gate violations, or skill references made stale by the PR:
 
 - **Defect:** identify the responsible semantic change, realistic trigger, incorrect observable outcome and consequence, and why existing guards do not prevent it.
 - **Coverage gap:** identify the changed rule or fixed bug, missing case/assertion or execution wiring, and smallest suitable test location. Untested nontrivial/business behavior violates the testing gate without needing an invented production failure.

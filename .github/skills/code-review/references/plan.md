@@ -63,6 +63,7 @@ Start in `DevPack/API/Objects/Workflow/`, corresponding `Repositories/Workflow/`
 
 - Plan job lifecycle, core reservation state and orchestration outcome are distinct. An orchestration failure need not prevent lifecycle completion; inspect typed status/error handling and tests.
 - Trace `Start`/`Stop` timing operations and `TransitionToRunning`/`TransitionToCompleted` callbacks end to end before reporting a missing state assignment. Simulation-driven transitions are not proof that real scheduling callbacks ran.
+- For a missed callback, trace [state reconciliation](../../../../DevPack/API/Repositories/Workflow/Jobs/IJobStateReconciler.cs) separately from a normal transition. It can advance the stored job without changing its reservation or running Live events. The [job lifecycle guide](../../../../Documentation/Advanced%20Topics.md#job-lifecycle) explains what the lock-observed `Changed` result does and does not prove.
 - Pre/post-roll and node-specific timing affect reservation/execution windows. Running/completed/canceled operations have different edit constraints; inspect timing resolvers, freeze checks and actual validators.
 - Draft persistence, tentative validation/reservation, confirmation and automatic assignment are separate steps. A handled availability failure can intentionally leave a saved Draft job; read the typed exception and save sequence.
 - Bulk operations can partially succeed. Inspect successful/unsuccessful IDs and typed trace data instead of assuming all-or-nothing behavior or parsing error strings.
