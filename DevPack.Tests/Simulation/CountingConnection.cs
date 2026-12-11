@@ -4,6 +4,7 @@
 	using System.Collections.Concurrent;
 	using System.Collections.Generic;
 	using System.Linq;
+	using System.Reflection;
 	using System.Threading;
 
 	using Skyline.DataMiner.Net;
@@ -47,6 +48,7 @@
 		private int propertyReads;
 		private int propertyValuesReads;
 		private int maxPropertyReadClauses;
+		private int rejectedDomInstanceWrites;
 
 		internal CountingConnection(IConnection inner)
 		{
@@ -108,6 +110,18 @@
 		/// </summary>
 		internal bool FailNextConfigurationRead { get; set; }
 
+		internal Func<DMSMessage, bool> FailNextMessageWhen { get; set; }
+
+		internal bool FailureTriggered { get; private set; }
+
+		/// <summary>
+		/// Gets or sets which DOM instances a bulk create or update leaves out, so they are reported as not saved while
+		/// the other instances of the same request are saved.
+		/// </summary>
+		internal Func<DomInstance, bool>? RejectDomInstanceWrite { get; set; }
+
+		internal int RejectedDomInstanceWrites => Volatile.Read(ref rejectedDomInstanceWrites);
+
 		internal void Reset()
 		{
 			Interlocked.Exchange(ref configurationReads, 0);
@@ -128,6 +142,14 @@
 		private void Count(DMSMessage message)
 		{
 			CountDomRead(message);
+
+			if (FailNextMessageWhen != null && FailNextMessageWhen(message))
+			{
+				FailNextMessageWhen = null;
+				FailureTriggered = true;
+				throw new TimeoutException("Simulated failure of a selected message.");
+			}
+
 
 			switch (message)
 			{
@@ -223,6 +245,72 @@
 			}
 		}
 
+		// Sends the request without the rejected instances and reports them as unsuccessful in the bulk result of the
+		// response, like DOM does for an instance it refuses to save.
+		private DMSMessage[] Send(DMSMessage[]? messages, Func<DMSMessage[], DMSMessage[]> send)
+		{
+			var reject = RejectDomInstanceWrite;
+			if (reject == null || messages == null)
+			{
+				return send(messages!);
+			}
+
+			var rejectedIds = new List<DomInstanceId>();
+			var toSend = messages.Select(message =>
+			{
+				if (!(message is ManagerStoreBulkCreateOrUpdateRequest<DomInstance> bulkWrite) || bulkWrite.Objects == null || !bulkWrite.Objects.Any(reject))
+				{
+					return message;
+				}
+
+				rejectedIds.AddRange(bulkWrite.Objects.Where(reject).Select(x => x.ID));
+
+				return new ManagerStoreBulkCreateOrUpdateRequest<DomInstance>(bulkWrite.Objects.Where(x => !reject(x)).ToList(), bulkWrite.OperationMeta)
+				{
+					ModuleId = bulkWrite.ModuleId,
+					ExtraTypeIdentifier = bulkWrite.ExtraTypeIdentifier,
+					TraceInfo = bulkWrite.TraceInfo,
+				};
+			}).ToArray();
+
+			var responses = send(toSend);
+			if (rejectedIds.Count == 0)
+			{
+				return responses;
+			}
+
+			Interlocked.Add(ref rejectedDomInstanceWrites, rejectedIds.Count);
+
+			return responses.Select(response =>
+			{
+				if (!(response is ManagerStoreCrudResponse<DomInstance> crudResponse))
+				{
+					return response;
+				}
+
+				var traceDataPerItem = new Dictionary<DomInstanceId, TraceData>();
+				foreach (var id in rejectedIds)
+				{
+					var traceData = new TraceData();
+					traceData.Add(new DomInstanceError { DomInstanceId = id, Message = "Simulated rejection of the DOM instance." });
+					traceDataPerItem[id] = traceData;
+				}
+
+				// The bulk result is carried as custom response data, which has no public getter.
+				var savedResult = typeof(ManagerStoreCrudResponse<DomInstance>)
+					.GetProperty("_customResponseData", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)?
+					.GetValue(crudResponse) as BulkCreateOrUpdateResult<DomInstance, DomInstanceId>
+					?? throw new InvalidOperationException("The bulk write response holds no bulk result.");
+				var result = new BulkCreateOrUpdateResult<DomInstance, DomInstanceId>(savedResult.SuccessfulItems, rejectedIds, traceDataPerItem);
+
+				return new ManagerStoreCrudResponse<DomInstance>((object)result)
+				{
+					Objects = crudResponse.Objects,
+					TraceData = crudResponse.TraceData,
+				};
+			}).ToArray();
+		}
+
 		private static bool Contains(string? filter, string definitionId)
 		{
 			return filter != null && filter.IndexOf(definitionId, StringComparison.OrdinalIgnoreCase) >= 0;
@@ -303,7 +391,7 @@
 		public DMSMessage[] HandleMessage(DMSMessage msg)
 		{
 			Count(msg);
-			return inner.HandleMessage(msg);
+			return Send(new[] { msg }, x => inner.HandleMessage(x.Single()));
 		}
 
 		public DMSMessage[] HandleMessages(DMSMessage[] msgs)
@@ -313,13 +401,13 @@
 				Count(msg);
 			}
 
-			return inner.HandleMessages(msgs);
+			return Send(msgs, inner.HandleMessages);
 		}
 
 		public DMSMessage HandleSingleResponseMessage(DMSMessage msg)
 		{
 			Count(msg);
-			return inner.HandleSingleResponseMessage(msg);
+			return Send(new[] { msg }, x => new[] { inner.HandleSingleResponseMessage(x.Single()) }).Single();
 		}
 
 		public CreateSubscriptionResponseMessage Subscribe(params SubscriptionFilter[] filters) => inner.Subscribe(filters);

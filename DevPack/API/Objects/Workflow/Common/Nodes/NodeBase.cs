@@ -176,6 +176,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		/// <remarks>
 		/// This is a convenience helper to take over the orchestration settings of another node (for example the node
 		/// being swapped out). It is intentionally generic so it can be reused for any node, not just swap scenarios.
+		/// Whether the settings are configured is taken over as well: when the source node has no orchestration settings
+		/// of its own, this node ends up without any.
 		/// </remarks>
 		/// <param name="source">The node whose orchestration settings should be copied.</param>
 		/// <returns>The current <see cref="NodeBase"/> instance.</returns>
@@ -286,7 +288,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			updatedSection.NodeAlias = Alias;
 			updatedSection.NodeIcon = IconImage;
 
-			updatedSection.NodeConfiguration = orchestrationSettingsHolder.Id;
+			updatedSection.NodeConfiguration = orchestrationSettingsHolder.ReferenceId;
 
 			ApplyChanges(updatedSection);
 

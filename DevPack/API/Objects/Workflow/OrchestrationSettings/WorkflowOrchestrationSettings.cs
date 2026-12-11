@@ -81,6 +81,7 @@
 			}
 
 			capabilitySettings.Add(new WorkflowCapabilitySetting(capabilitySetting));
+			MarkConfigured();
 			return this;
 		}
 
@@ -105,6 +106,7 @@
 				throw new ArgumentException("The capacity setting type is not supported.", nameof(capacitySetting));
 			}
 
+			MarkConfigured();
 			return this;
 		}
 
@@ -137,6 +139,7 @@
 				throw new ArgumentException("The configuration setting type is not supported.", nameof(configurationSetting));
 			}
 
+			MarkConfigured();
 			return this;
 		}
 
@@ -149,6 +152,7 @@
 			}
 
 			orchestrationEvents.Add(new WorkflowOrchestrationEvent(orchestrationEvent));
+			MarkConfigured();
 			return this;
 		}
 
@@ -240,6 +244,7 @@
 				AddCapability(capabilitySetting);
 			}
 
+			MarkConfigured();
 			return this;
 		}
 
@@ -259,6 +264,7 @@
 				AddCapacity(capacitySetting);
 			}
 
+			MarkConfigured();
 			return this;
 		}
 
@@ -280,6 +286,7 @@
 				AddConfiguration(configurationSetting);
 			}
 
+			MarkConfigured();
 			return this;
 		}
 
@@ -299,7 +306,20 @@
 				AddOrchestrationEvent(orchestrationEvent);
 			}
 
+			MarkConfigured();
 			return this;
+		}
+
+		private protected override void ClearSettings()
+		{
+			capabilitySettings.Clear();
+			numberCapacitySettings.Clear();
+			rangeCapacitySettings.Clear();
+			textConfigurationSettings.Clear();
+			numberConfigurationSettings.Clear();
+			discreteTextConfigurationSettings.Clear();
+			discreteNumberConfigurationSettings.Clear();
+			orchestrationEvents.Clear();
 		}
 
 		internal StorageWorkflow.ConfigurationInstance GetInstanceWithChanges()

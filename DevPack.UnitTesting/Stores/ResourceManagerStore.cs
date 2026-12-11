@@ -13,6 +13,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Net.ResourceManager.Helpers;
 	using Skyline.DataMiner.Net.ResourceManager.Objects;
+	using Skyline.DataMiner.Net.ResourceManager.Objects.ResourceAvailability;
 	using Skyline.DataMiner.Net.ResponseErrorData;
 	using Skyline.DataMiner.Net.SRM.Capabilities;
 	using Skyline.DataMiner.Net.SRM.Capacities;
@@ -43,6 +44,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 		/// ongoing right away, mirroring how SRM starts such a reservation on a real DataMiner Agent.
 		/// </summary>
 		public bool StartConfirmedReservationsImmediately { get; set; }
+
+		/// <summary>
+		/// Gets or sets the clock used for rolling availability windows. It is read once per message, so all checks of a
+		/// message agree, like a real DataMiner Agent that evaluates a request at one moment.
+		/// </summary>
+		internal Func<DateTimeOffset> UtcNow { get; set; } = () => DateTimeOffset.UtcNow;
 
 		public bool TryHandleMessage(DMSMessage message, out DMSMessage response)
 		{
@@ -84,6 +91,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 						var updatedResources = new List<Resource>();
 						var handled = new List<Resource>(objects.Count);
 						var traceData = new TraceData();
+						var now = UtcNow();
 
 						foreach (var resource in objects)
 						{
@@ -98,7 +106,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 
 							if (!request.ForceQuarantine)
 							{
-								var quarantineErrors = GetQuarantineErrorsForUpdatedResources(new[] { stored }, false);
+								var quarantineErrors = GetQuarantineErrorsForUpdatedResources(new[] { stored }, false, now);
 								if (quarantineErrors.Count > 0)
 								{
 									foreach (var error in quarantineErrors)
@@ -126,7 +134,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 						if (!request.isDelete && request.ForceQuarantine)
 						{
 							// A real DataMiner Agent quarantines the impacted reservations without reporting trace data.
-							GetQuarantineErrorsForUpdatedResources(updatedResources, true);
+							GetQuarantineErrorsForUpdatedResources(updatedResources, true, now);
 						}
 
 						response = new ResourceResponseMessage(handled.ToArray()) { Success = true, TraceData = traceData };
@@ -187,8 +195,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 						var objects = request.ResourceManagerObjects ?? new List<ReservationInstance>();
 						var successfulObjects = new List<ReservationInstance>();
 						var traceData = new TraceData();
+						var now = UtcNow();
 
-						var quarantineError = request.isDelete ? null : BuildQuarantineError(objects);
+						var quarantineError = request.isDelete ? null : BuildQuarantineError(objects, now);
 
 						foreach (var reservation in objects)
 						{
@@ -202,7 +211,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 							{
 								traceData.Add(new ResourceManagerErrorData(ResourceManagerErrorData.Reason.ResourceNotAvailable, reservation.ID, (Guid?)unavailableResourceId));
 							}
-							else if (HasReservationConflict(reservation, _reservationInstances.Values))
+							else if (HasReservationConflict(reservation, _reservationInstances.Values, now))
 							{
 								if (quarantineError == null)
 								{
@@ -312,10 +321,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 
 		private EligibleResourcesResponseMessage HandleGetEligibleResources(GetEligibleResourcesMessage request)
 		{
+			var now = UtcNow();
+
 			if (request.MultipleContexts != null && request.MultipleContexts.Count > 0)
 			{
 				var results = request.MultipleContexts
-					.Select(BuildEligibleResourceResult)
+					.Select(context => BuildEligibleResourceResult(context, now))
 					.ToList();
 
 				var response = new EligibleResourcesResponseMessage { Success = true };
@@ -324,7 +335,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 			}
 
 			var singleContext = request.Context;
-			var result = BuildEligibleResourceResult(singleContext);
+			var result = BuildEligibleResourceResult(singleContext, now);
 			return new EligibleResourcesResponseMessage(result)
 			{
 				EligibleResources = result.EligibleResources.ToArray(),
@@ -332,9 +343,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 			};
 		}
 
-		private EligibleResourceResult BuildEligibleResourceResult(EligibleResourceContext context)
+		private EligibleResourceResult BuildEligibleResourceResult(EligibleResourceContext context, DateTimeOffset now)
 		{
-			var eligibleResources = GetEligibleResources(context).ToList();
+			var eligibleResources = GetEligibleResources(context, now).ToList();
 			var usageDetails = eligibleResources.Select(resource => BuildResourceUsageDetails(resource, context)).ToList();
 			return new EligibleResourceResult(context.ContextId, eligibleResources, usageDetails);
 		}
@@ -457,7 +468,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 			return remaining;
 		}
 
-		private IEnumerable<Resource> GetEligibleResources(EligibleResourceContext context)
+		private IEnumerable<Resource> GetEligibleResources(EligibleResourceContext context, DateTimeOffset now)
 		{
 			IEnumerable<Resource> resources = _resources.Values;
 
@@ -469,6 +480,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 			foreach (var resource in resources)
 			{
 				if (resource.Mode == ResourceMode.Unavailable ||
+					(context?.TimeRange != null && !IsWithinAvailabilityWindow(resource, context.TimeRange.Start, context.TimeRange.Stop, now)) ||
 					!HasRequiredCapabilities(resource, context?.RequiredCapabilities) ||
 					!HasConcurrencyAvailable(resource, context) ||
 					!HasRequiredCapacities(resource, context) ||
@@ -585,7 +597,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 			return GetPeakUsage(reservationUsages, context, usage => 1m) + 1 <= Math.Max(1, resource.MaxConcurrency);
 		}
 
-		private IReadOnlyCollection<ResourceManagerErrorData> GetQuarantineErrorsForUpdatedResources(IReadOnlyCollection<Resource> updatedResources, bool forceQuarantine)
+		private IReadOnlyCollection<ResourceManagerErrorData> GetQuarantineErrorsForUpdatedResources(IReadOnlyCollection<Resource> updatedResources, bool forceQuarantine, DateTimeOffset now)
 		{
 			var quarantineErrors = new List<ResourceManagerErrorData>();
 
@@ -608,6 +620,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 				var acceptedUsages = new List<ReservationUsage>();
 				foreach (var usage in usages)
 				{
+					if (!IsWithinAvailabilityWindow(resource, usage.Reservation.Start, usage.Reservation.End, now))
+					{
+						QuarantineUsage(quarantinedPerReservation, usage, QuarantineTrigger.Reason.ResourceAvailabilityWindowChanged, forceQuarantine);
+						continue;
+					}
+
 					var overlappingAcceptedUsages = acceptedUsages
 						.Where(x => RangesOverlap(usage.Reservation.Start, usage.Reservation.End, x.Reservation.Start, x.Reservation.End))
 						.ToList();
@@ -681,7 +699,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 		/// loses the resource is reported as having to go to quarantine, triggered by the reservations from this request
 		/// that claim the same resource. The reservation going to quarantine is not necessarily part of the request.
 		/// </summary>
-		private ResourceManagerErrorData BuildQuarantineError(IReadOnlyCollection<ReservationInstance> updatedReservations)
+		private ResourceManagerErrorData BuildQuarantineError(IReadOnlyCollection<ReservationInstance> updatedReservations, DateTimeOffset now)
 		{
 			var updatedIds = new HashSet<Guid>(updatedReservations.Select(x => x.ID));
 
@@ -720,6 +738,17 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 				var acceptedUsages = new List<ReservationUsage>();
 				foreach (var usage in usages)
 				{
+					if (updatedIds.Contains(usage.Reservation.ID) && !IsWithinAvailabilityWindow(resource, usage.Reservation.Start, usage.Reservation.End, now))
+					{
+						AddQuarantinedUsage(
+							quarantinedPerReservation,
+							usage,
+							new[] { usage.Reservation.ID },
+							QuarantineTrigger.Reason.ReservationInstanceUpdated,
+							QuarantineTrigger.ReservationConflictReason.OutsideResourceAvailabilityWindow);
+						continue;
+					}
+
 					var overlappingAcceptedUsages = acceptedUsages
 						.Where(x => RangesOverlap(usage.Reservation.Start, usage.Reservation.End, x.Reservation.Start, x.Reservation.End))
 						.ToList();
@@ -762,7 +791,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 			};
 		}
 
-		private static void AddQuarantinedUsage(IDictionary<Guid, QuarantinedUsagesOnSingleReservation> quarantinedPerReservation, ReservationUsage usage, IEnumerable<Guid> triggerIds, QuarantineTrigger.Reason reason)
+		private static void AddQuarantinedUsage(
+			IDictionary<Guid, QuarantinedUsagesOnSingleReservation> quarantinedPerReservation,
+			ReservationUsage usage,
+			IEnumerable<Guid> triggerIds,
+			QuarantineTrigger.Reason reason,
+			QuarantineTrigger.ReservationConflictReason conflictReason = QuarantineTrigger.ReservationConflictReason.None)
 		{
 			if (!quarantinedPerReservation.TryGetValue(usage.Reservation.ID, out var quarantined))
 			{
@@ -779,13 +813,14 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 				.Select(x => new QuarantineTrigger
 				{
 					QuarantineReason = reason,
+					ReservationConflictType = conflictReason,
 					ReservationUpdateTrigger = new ReservationDifference { ReservationId = x },
 				})
 				.ToList();
 
 			if (triggers.Count == 0)
 			{
-				triggers.Add(new QuarantineTrigger { QuarantineReason = reason });
+				triggers.Add(new QuarantineTrigger { QuarantineReason = reason, ReservationConflictType = conflictReason });
 			}
 
 			quarantined.QuarantinedUsages.Add(new QuarantinedResourceUsageDefinition
@@ -835,7 +870,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 			return true;
 		}
 
-		private bool HasReservationConflict(ReservationInstance reservation, IEnumerable<ReservationInstance> existingReservations)
+		private bool HasReservationConflict(ReservationInstance reservation, IEnumerable<ReservationInstance> existingReservations, DateTimeOffset now)
 		{
 			if (!ConsumesCapacity(reservation.Status))
 			{
@@ -854,6 +889,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 				if (!_resources.TryGetValue(usage.GUID, out var resource))
 				{
 					continue;
+				}
+
+				if (!IsWithinAvailabilityWindow(resource, reservation.Start, reservation.End, now))
+				{
+					return true;
 				}
 
 				var otherUsages = existingUsages
@@ -887,6 +927,36 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 			}
 
 			return false;
+		}
+
+		/// <summary>
+		/// Mirrors how a real DataMiner Agent checks a usage against the fixed boundaries and the rolling window of the
+		/// resource's availability window. A resource without an availability window is always available.
+		/// </summary>
+		private static bool IsWithinAvailabilityWindow(Resource resource, DateTime start, DateTime end, DateTimeOffset now)
+		{
+			if (resource.AvailabilityWindow is not BasicAvailabilityWindow window)
+			{
+				return true;
+			}
+
+			var availableUntil = window.AvailableUntil;
+			var rollingWindow = window.RollingWindowConfiguration?.WindowTime;
+			if (rollingWindow.HasValue)
+			{
+				var rollingEnd = now.Add(rollingWindow.Value);
+				if (rollingEnd < availableUntil)
+				{
+					availableUntil = rollingEnd;
+				}
+			}
+
+			return ToUtcOffset(start) >= window.AvailableFrom && ToUtcOffset(end) <= availableUntil;
+		}
+
+		private static DateTimeOffset ToUtcOffset(DateTime dateTime)
+		{
+			return new DateTimeOffset(dateTime.Kind == DateTimeKind.Local ? dateTime.ToUniversalTime() : DateTime.SpecifyKind(dateTime, DateTimeKind.Utc));
 		}
 
 		private static bool UsesCompleteResource(ServiceResourceUsageDefinition usage)

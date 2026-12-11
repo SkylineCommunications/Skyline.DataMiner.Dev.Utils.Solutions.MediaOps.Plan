@@ -246,6 +246,16 @@
 		}
 
 		/// <summary>
+		/// Returns the stored orchestration settings of this workflow or one of its nodes as they were read, without reading anything.
+		/// </summary>
+		/// <param name="id">The ID of the stored settings.</param>
+		/// <returns>The settings as they were read, or <see langword="null"/> when they were not read.</returns>
+		internal StorageWorkflow.ConfigurationInstance GetReadOrchestrationSettings(Guid id)
+		{
+			return orchestrationSettingsContext?.GetRead(id);
+		}
+
+		/// <summary>
 		/// Parses the specified workflow instances. The orchestration settings are not read: they are read lazily per
 		/// workflow, while the profile parameters they refer to are shared by all parsed workflows.
 		/// </summary>
@@ -445,7 +455,7 @@
 			updatedInstance.WorkflowInfo.WorkflowNotes = Notes;
 			updatedInstance.WorkflowInfo.JobType = !string.IsNullOrEmpty(JobTypeCategoryId) ? JobTypeCategoryId : null;
 
-			updatedInstance.WorkflowExecution.WorkflowConfiguration = orchestrationSettingsHolder.Id;
+			updatedInstance.WorkflowExecution.WorkflowConfiguration = orchestrationSettingsHolder.ReferenceId;
 
 			updatedInstance.WorkflowInfo.Priority = EnumExtensions.MapEnum<WorkflowPriority, StorageWorkflow.SlcWorkflowIds.Enums.Priority>(Priority);
 
