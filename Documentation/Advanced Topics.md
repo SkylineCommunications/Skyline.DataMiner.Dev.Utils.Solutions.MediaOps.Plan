@@ -393,6 +393,8 @@ During Plan synchronization, an existing Confirmed scheduled event that is alrea
 triggered immediately by Plan. An event deliberately rescheduled into the future can still be updated. Preserving an event
 does not itself detect or fail a missed orchestration.
 
+Preserving an event requires a MediaOps Live version that provides the preserving save (`SaveOrchestrationJobConfigurationPreservingEvents`). On an older installed MediaOps Live (for example 1.2), synchronization keeps working through the regular save: events that are rescheduled, such as when a job is manually started or stopped, are still triggered, and events that were already triggered are left untouched. If an existing Confirmed event is already due and still waiting in MediaOps Live, Plan can neither leave it to Live nor replay it without risking a double execution. The synchronization of that job then fails explicitly with a `NotSupportedException` (logged as a synchronization failure) without changing the MediaOps Live configuration; update MediaOps Live to resolve this.
+
 Orchestration events (`OrchestrationEventType.PrerollStart` / `PrerollStop` / `PostrollStart` / `PostrollStop`) are reported back onto the job as they execute, independently of the job's own lifecycle state (`JobState`). This lets custom automation confirm that a specific automation step actually ran, without having to infer it from timing alone:
 
 ```csharp

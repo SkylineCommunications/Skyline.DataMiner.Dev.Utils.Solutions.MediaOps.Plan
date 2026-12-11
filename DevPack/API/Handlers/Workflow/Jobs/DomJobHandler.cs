@@ -187,7 +187,7 @@
 				return;
 			}
 
-			synchronizationPreviousState = new Job(planApi, stored).State;
+			synchronizationPreviousState = EnumExtensions.MapEnum<Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum, JobState>(stored.Status);
 			var state = stored.Status;
 			var confirmed = Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Confirmed;
 			var running = Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Running;
@@ -2801,7 +2801,7 @@
 
 				try
 				{
-					LiveJobConfigHandler.SetLiveJobConfigForJob(planApi, job, state, referenceDefinitions, currentTime);
+					LiveJobConfigHandler.SetLiveJobConfigForJob(planApi, job, state, referenceDefinitions, () => DateTimeOffset.UtcNow);
 				}
 				catch (Exception ex)
 				{

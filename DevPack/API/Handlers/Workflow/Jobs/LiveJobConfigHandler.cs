@@ -4,7 +4,9 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	using System.Collections.Generic;
 	using System.Globalization;
 	using System.Linq;
+	using System.Runtime.CompilerServices;
 
+	using Skyline.DataMiner.Solutions.MediaOps.Live.API;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Script.Inputs;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Extensions;
 	using Skyline.DataMiner.Utils.SecureCoding.SecureSerialization.Json.Newtonsoft;
@@ -24,6 +26,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		private readonly Job _job;
 		private readonly JobState _targetState;
 		private readonly DateTimeOffset _currentTime;
+		private readonly bool _supportsPreservingEvents;
 		private readonly JobReferenceResolver _referenceResolver;
 		private readonly ReferenceDefinitionCache _referenceDefinitions;
 		private readonly Live.OrchestrationJobConfiguration _liveConfiguration;
@@ -32,16 +35,20 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		private readonly Lazy<Dictionary<Guid, Resource>> _lazyResourcesById;
 		private readonly Lazy<Dictionary<Guid, ResourcePool>> _lazyResourcePoolsById;
 
-		private LiveJobConfigHandler(MediaOpsPlanApi planApi, Job job, JobState targetState, ReferenceDefinitionCache referenceDefinitions, DateTimeOffset currentTime)
+		private LiveJobConfigHandler(MediaOpsPlanApi planApi, Job job, JobState targetState, ReferenceDefinitionCache referenceDefinitions, Func<DateTimeOffset> getCurrentTime, bool supportsPreservingEvents)
 		{
 			_planApi = planApi ?? throw new ArgumentNullException(nameof(planApi));
 			_job = job ?? throw new ArgumentNullException(nameof(job));
 			_targetState = targetState;
-			_currentTime = currentTime;
+			_supportsPreservingEvents = supportsPreservingEvents;
 
 			_referenceDefinitions = referenceDefinitions ?? new ReferenceDefinitionCache(planApi);
 			_referenceResolver = new JobReferenceResolver(planApi, job, _referenceDefinitions);
 			_liveConfiguration = planApi.LiveApi.Orchestration.GetOrCreateNewOrchestrationJobConfiguration(job.Id.ToString());
+
+			// MediaOps Live validates the configuration against its own clock when saving, so the decisions are
+			// based on the time right after its configuration was loaded and not on when the operation started.
+			_currentTime = getCurrentTime();
 
 			_lazyLevelsByNumber = new Lazy<Dictionary<long, ConnectivityLevel>>(BuildLevelsByNumber);
 			_lazyResourcesById = new Lazy<Dictionary<Guid, Resource>>(BuildResourcesById);
@@ -54,11 +61,18 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 		private Dictionary<Guid, ResourcePool> ResourcePoolsById => _lazyResourcePoolsById.Value;
 
-		internal static void SetLiveJobConfigForJob(MediaOpsPlanApi planApi, Job job, JobState targetState, ReferenceDefinitionCache referenceDefinitions, DateTimeOffset currentTime)
+		// getCurrentTime is evaluated once, after the Live configuration was loaded. supportsPreservingEvents overrides
+		// the detection of the installed MediaOps Live version's support for saving while preserving events.
+		internal static void SetLiveJobConfigForJob(MediaOpsPlanApi planApi, Job job, JobState targetState, ReferenceDefinitionCache referenceDefinitions, Func<DateTimeOffset> getCurrentTime, bool? supportsPreservingEvents = null)
 		{
 			if (planApi == null)
 			{
 				throw new ArgumentNullException(nameof(planApi));
+			}
+
+			if (getCurrentTime == null)
+			{
+				throw new ArgumentNullException(nameof(getCurrentTime));
 			}
 
 			if (!planApi.LiveApi.IsInstalled())
@@ -67,7 +81,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				return;
 			}
 
-			new LiveJobConfigHandler(planApi, job, targetState, referenceDefinitions, currentTime).ScheduleOrTriggerEvents();
+			var handler = new LiveJobConfigHandler(planApi, job, targetState, referenceDefinitions, getCurrentTime, supportsPreservingEvents ?? PreservingSave.IsSupported);
+			handler.ScheduleOrTriggerEvents();
 		}
 
 		internal static void DeleteLiveJobConfigForJob(MediaOpsPlanApi planApi, Job job)
@@ -183,13 +198,15 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				throw new NotSupportedException("Unexpected job state: " + _targetState);
 			}
 
-			if (_preservedEventIds.Count == 0)
+			if (_preservedEventIds.Count > 0 && _supportsPreservingEvents)
 			{
-				_planApi.LiveApi.Orchestration.SaveOrchestrationJobConfiguration(_liveConfiguration);
+				PreservingSave.Save(_planApi.LiveApi, _liveConfiguration, _preservedEventIds);
 			}
 			else
 			{
-				_planApi.LiveApi.Orchestration.SaveOrchestrationJobConfigurationPreservingEvents(_liveConfiguration, _preservedEventIds);
+				// Older MediaOps Live versions cannot preserve events. Events that already triggered are left untouched
+				// anyway, so the ordinary save behaves as it always did for them.
+				_planApi.LiveApi.Orchestration.SaveOrchestrationJobConfiguration(_liveConfiguration);
 			}
 
 			if (eventsToTrigger.Any())
@@ -207,31 +224,49 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			PreserveExistingOccurrenceIfNeeded(LiveEnums.EventType.PostrollStart);
 			PreserveExistingOccurrenceIfNeeded(LiveEnums.EventType.PostrollStop);
 
+			var eventTypes = new List<LiveEnums.EventType>();
+
 			// When the job is not already stopping, keep the start events up to date.
 			if (!IsEventInThePast(LiveEnums.EventType.PostrollStart))
 			{
-				if (NeedsImmediateTriggeringAndSetEvent(LiveEnums.EventType.PrerollStart, out var livePreRollStartEvent))
-				{
-					eventsToTrigger.Add(livePreRollStartEvent);
-				}
-
-				if (NeedsImmediateTriggeringAndSetEvent(LiveEnums.EventType.PrerollStop, out var livePreRollStopEvent))
-				{
-					eventsToTrigger.Add(livePreRollStopEvent);
-				}
+				eventTypes.Add(LiveEnums.EventType.PrerollStart);
+				eventTypes.Add(LiveEnums.EventType.PrerollStop);
 			}
 
-			if (NeedsImmediateTriggeringAndSetEvent(LiveEnums.EventType.PostrollStart, out var livePostRollStartEvent))
+			eventTypes.Add(LiveEnums.EventType.PostrollStart);
+			eventTypes.Add(LiveEnums.EventType.PostrollStop);
+
+			if (!_supportsPreservingEvents)
 			{
-				eventsToTrigger.Add(livePostRollStartEvent);
+				EnsureNoDueEventNeedsPreserving(eventTypes);
 			}
 
-			if (NeedsImmediateTriggeringAndSetEvent(LiveEnums.EventType.PostrollStop, out var livePostRollStopEvent))
+			foreach (var eventType in eventTypes)
 			{
-				eventsToTrigger.Add(livePostRollStopEvent);
+				if (NeedsImmediateTriggeringAndSetEvent(eventType, out var liveEvent))
+				{
+					eventsToTrigger.Add(liveEvent);
+				}
 			}
 
 			return eventsToTrigger;
+		}
+
+		// Without the preserving save, an already due event that is still waiting for MediaOps Live to execute it can neither
+		// be left untouched (the save would be rejected) nor be rewritten and triggered (it could execute twice).
+		private void EnsureNoDueEventNeedsPreserving(IEnumerable<LiveEnums.EventType> eventTypes)
+		{
+			var unsupportedEventTypes = _liveConfiguration.OrchestrationEvents
+				.Where(e => _preservedEventIds.Contains(e.ID) && eventTypes.Contains(e.EventType) && !DidEventAlreadyTrigger(e.EventType))
+				.Select(e => e.EventType)
+				.ToList();
+
+			if (unsupportedEventTypes.Count > 0)
+			{
+				throw new NotSupportedException(
+					$"Cannot synchronize the orchestration of job '{_job.Id}': the event(s) {String.Join(", ", unsupportedEventTypes)} are already due and waiting to be executed by MediaOps Live, "
+					+ "which cannot be preserved or replayed safely by the installed MediaOps Live version. Update MediaOps Live to a version that supports preserving events.");
+			}
 		}
 
 		private void PreserveExistingOccurrenceIfNeeded(LiveEnums.EventType eventType)
@@ -750,6 +785,36 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			}
 
 			return null;
+		}
+
+		// The preserving save only exists in newer MediaOps Live versions. It is called from a method of its own that is never
+		// inlined, so that older versions, which lack it, can still JIT-compile and run every other method of this handler.
+		private static class PreservingSave
+		{
+			private const string MethodName = "SaveOrchestrationJobConfigurationPreservingEvents";
+
+			private static readonly Lazy<bool> IsSupportedLazy = new Lazy<bool>(DetectSupport);
+
+			internal static bool IsSupported => IsSupportedLazy.Value;
+
+			[MethodImpl(MethodImplOptions.NoInlining)]
+			internal static void Save(IMediaOpsLiveApi liveApi, Live.OrchestrationJobConfiguration configuration, HashSet<Guid> preservedEventIds)
+			{
+				liveApi.Orchestration.SaveOrchestrationJobConfigurationPreservingEvents(configuration, preservedEventIds);
+			}
+
+			private static bool DetectSupport()
+			{
+				var orchestrationType = typeof(IMediaOpsLiveApi).GetProperty(nameof(IMediaOpsLiveApi.Orchestration))?.PropertyType;
+				if (orchestrationType == null)
+				{
+					return false;
+				}
+
+				return orchestrationType.GetMethods()
+					.Concat(orchestrationType.GetInterfaces().SelectMany(x => x.GetMethods()))
+					.Any(x => x.Name == MethodName);
+			}
 		}
 	}
 }

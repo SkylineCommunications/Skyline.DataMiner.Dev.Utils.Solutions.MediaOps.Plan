@@ -41,6 +41,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		private readonly ConcurrentBag<SimulatedConnection> _connections = new ConcurrentBag<SimulatedConnection>();
 		private readonly ConcurrentBag<InstalledAppInfo> _appPackages = new ConcurrentBag<InstalledAppInfo>();
 		private readonly ConcurrentBag<SimulatedElement> _elements = new ConcurrentBag<SimulatedElement>();
+		private readonly ConcurrentBag<SimulatedLockManager> _lockManagers = new ConcurrentBag<SimulatedLockManager>();
 		private readonly ConcurrentDictionary<DomDefinitionId, DomDefinition> _domDefinitions = new ConcurrentDictionary<DomDefinitionId, DomDefinition>();
 		private readonly ConcurrentDictionary<DomBehaviorDefinitionId, DomBehaviorDefinition> _domBehaviorDefinitions = new ConcurrentDictionary<DomBehaviorDefinitionId, DomBehaviorDefinition>();
 
@@ -181,6 +182,22 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		{
 			var element = new SimulatedElement(dmaId, elementId, name, protocolName, protocolVersion);
 			_elements.Add(element);
+
+			return element;
+		}
+
+		/// <summary>
+		/// Registers a simulated Skyline Lock Manager element, which grants and releases the InterApp lock requests
+		/// that other solutions (such as MediaOps Live) send to it.
+		/// </summary>
+		/// <param name="name">The element name.</param>
+		/// <param name="dmaId">The DataMiner Agent ID hosting the element.</param>
+		/// <param name="elementId">The element ID.</param>
+		/// <returns>The created simulated element.</returns>
+		public SimulatedElement AddLockManagerElement(string name, int dmaId = 1, int elementId = 1)
+		{
+			var element = AddElement(name, dmaId, elementId, "Skyline Lock Manager");
+			_lockManagers.Add(new SimulatedLockManager(this, element));
 
 			return element;
 		}
@@ -455,10 +472,19 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 					responses = HandleMessage(msg);
 					return true;
 
-				case SetParameterMessage _:
+				case SetParameterMessage msg:
 					// Fire-and-forget parameter set (for example enabling a DVE row). No response is
 					// expected by the caller, so acknowledge it without producing one.
 					responses = Array.Empty<DMSMessage>();
+
+					foreach (var lockManager in _lockManagers)
+					{
+						if (lockManager.TryHandle(msg, out responses))
+						{
+							break;
+						}
+					}
+
 					return true;
 
 				default:
