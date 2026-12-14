@@ -182,6 +182,23 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			return liveEvent;
 		}
 
+		private static Dictionary<LiveEnums.EventType, LiveOrchestration.OrchestrationEventConfiguration> GetConfirmedEventsOfHealthyConfiguration(TestSetup setup, Job job)
+		{
+			// Guards the tests that expect nothing to be triggered: without scheduled events they would pass vacuously.
+			var liveConfiguration = GetLiveConfiguration(setup, job);
+			Assert.IsNotNull(liveConfiguration, "Expected an orchestration configuration for the confirmed job.");
+			Assert.AreEqual(4, liveConfiguration.OrchestrationEvents.Count, "Expected the four orchestration events of the confirmed job.");
+
+			var events = liveConfiguration.OrchestrationEvents.ToDictionary(x => x.EventType);
+			foreach (var eventType in new[] { LiveEnums.EventType.PrerollStart, LiveEnums.EventType.PrerollStop, LiveEnums.EventType.PostrollStart, LiveEnums.EventType.PostrollStop })
+			{
+				Assert.IsTrue(events.TryGetValue(eventType, out var liveEvent), $"Expected an orchestration event of type {eventType}.");
+				Assert.AreEqual(LiveEnums.EventState.Confirmed, liveEvent.EventState, $"Expected the {eventType} event to be scheduled.");
+			}
+
+			return events;
+		}
+
 		private static List<Guid> GetTriggeredEventIds(TestSetup setup)
 		{
 			// The orchestration events that must run immediately are handed to the MediaOps Live orchestration script.
@@ -445,7 +462,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			var setup = CreateSetup();
 			var now = DateTime.UtcNow.RoundToNextSecond();
 			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
-			var eventId = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart).ID;
+			var eventId = GetConfirmedEventsOfHealthyConfiguration(setup, job)[LiveEnums.EventType.PrerollStart].ID;
 			var scheduledTime = now.AddMinutes(-10);
 			SetOrchestrationEventTime(setup, eventId, scheduledTime);
 			if (failed)
@@ -477,7 +494,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			var setup = CreateSetup();
 			var now = DateTime.UtcNow.RoundToNextSecond();
 			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
-			var liveEvents = GetLiveConfiguration(setup, job).OrchestrationEvents.ToDictionary(e => e.EventType);
+			var liveEvents = GetConfirmedEventsOfHealthyConfiguration(setup, job);
 			var pastTimes = new Dictionary<LiveEnums.EventType, DateTime>
 			{
 				[LiveEnums.EventType.PrerollStart] = now.AddMinutes(-20),
@@ -513,7 +530,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			var setup = CreateSetup();
 			var now = DateTime.UtcNow.RoundToNextSecond();
 			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
-			var eventId = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart).ID;
+			var eventId = GetConfirmedEventsOfHealthyConfiguration(setup, job)[LiveEnums.EventType.PrerollStart].ID;
 			SetOrchestrationEventTime(setup, eventId, now.AddMinutes(-10));
 			job.PreRollStart = now.AddMinutes(35);
 			job.Start = now.AddMinutes(40);
@@ -530,12 +547,34 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		}
 
 		[TestMethod]
+		[DataRow(3, 1)]
+		[DataRow(5, 0)]
+		public void SynchronizeLive_OverdueEventRescheduledNearImmediateThreshold_HandsItOffOnlyWhenWithinThreshold(int secondsAhead, int expectedTriggers)
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			var eventId = GetConfirmedEventsOfHealthyConfiguration(setup, job)[LiveEnums.EventType.PrerollStart].ID;
+			SetOrchestrationEventTime(setup, eventId, now.AddMinutes(-10));
+			job.PreRollStart = now.AddSeconds(secondsAhead);
+
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, now);
+
+			var stored = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart);
+			Assert.AreEqual(job.PreRollStart, stored.EventTime, "Expected the deliberate reschedule to replace the overdue time.");
+			Assert.AreEqual(expectedTriggers, GetTriggerCount(setup, eventId));
+			Assert.AreEqual(expectedTriggers, GetTriggeredEventIds(setup).Count);
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, now);
+			Assert.AreEqual(expectedTriggers, GetTriggerCount(setup, eventId), "Repeating synchronization must not hand off the same occurrence twice.");
+		}
+
+		[TestMethod]
 		public void SynchronizeLive_ScheduledEventWithinImmediateThreshold_LeavesItToScheduler()
 		{
 			var setup = CreateSetup();
 			var now = DateTime.UtcNow.RoundToNextSecond();
 			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
-			var originalEvent = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart);
+			var originalEvent = GetConfirmedEventsOfHealthyConfiguration(setup, job)[LiveEnums.EventType.PrerollStart];
 
 			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, job.PreRollStart.AddSeconds(-3));
 
@@ -759,6 +798,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			var setup = CreateSetup();
 			var now = DateTime.UtcNow.RoundToNextSecond();
 			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(10), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(20)));
+			GetConfirmedEventsOfHealthyConfiguration(setup, job);
 			var before = GetTriggeredEventIds(setup).ToArray();
 			SetInterruptedReservationTimeRange(setup, job.Id, now.AddMinutes(startMinutes), now.AddMinutes(stopMinutes));
 
@@ -824,6 +864,50 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			Assert.IsTrue(error.TraceData.ErrorData.OfType<JobReservationNotFoundError>().Any());
 			Assert.AreEqual(JobState.Confirmed, setup.Api.Jobs.Read(job.Id).State);
 			Assert.AreEqual(0, GetTriggeredEventIds(setup).Count);
+		}
+
+		[TestMethod]
+		public void SynchronizeState_DuplicateReservationsWithConflictingStatuses_ReportsFailureWithoutChangingTheJob()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(10), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(20)));
+			SetReservationStatus(setup, job.Id, ReservationStatus.Confirmed);
+			var original = setup.ResourceManagerHelper.GetReservationInstances(
+				ReservationInstanceExposers.Properties.StringField("Job ID").Equal(Convert.ToString(job.Id))).Single();
+
+			// Without a resource, so that the duplicate is accepted next to the original reservation.
+			var duplicate = new ReservationInstance(new Skyline.DataMiner.Net.Time.TimeRangeUtc(original.TimeRange.Start, original.TimeRange.Stop))
+			{
+				ID = Guid.NewGuid(),
+				Name = $"{original.Name}_Duplicate",
+				Status = ReservationStatus.Ended,
+			};
+			duplicate.Properties.AddOrUpdate("Job ID", Convert.ToString(job.Id));
+			setup.ResourceManagerHelper.AddOrUpdateReservationInstances(duplicate);
+
+			var reservations = setup.ResourceManagerHelper.GetReservationInstances(
+				ReservationInstanceExposers.Properties.StringField("Job ID").Equal(Convert.ToString(job.Id)));
+			Assert.AreEqual(2, reservations.Count(), "Expected two core reservations for the job.");
+			Assert.AreEqual(1, reservations.Count(x => x.Status == ReservationStatus.Confirmed));
+			Assert.AreEqual(1, reservations.Count(x => x.Status == ReservationStatus.Ended));
+
+			var storedBefore = setup.Api.Jobs.Read(job.Id);
+			var eventStatesBefore = GetConfirmedEventsOfHealthyConfiguration(setup, job).ToDictionary(x => x.Key, x => (x.Value.ID, x.Value.EventState, x.Value.EventTime));
+
+			var error = Assert.ThrowsException<MediaOpsException>(() => setup.Api.Jobs.SynchronizeState(job.Id));
+
+			Assert.IsTrue(error.TraceData.ErrorData.OfType<JobReservationNotFoundError>().Any(), "Expected a typed failure about the reservations of the job.");
+			var storedAfter = setup.Api.Jobs.Read(job.Id);
+			Assert.AreEqual(JobState.Confirmed, storedAfter.State);
+			Assert.AreEqual(storedBefore.Name, storedAfter.Name);
+			Assert.AreEqual(storedBefore.Start, storedAfter.Start);
+			Assert.AreEqual(storedBefore.End, storedAfter.End);
+			CollectionAssert.AreEquivalent(
+				eventStatesBefore.ToList(),
+				GetConfirmedEventsOfHealthyConfiguration(setup, job).ToDictionary(x => x.Key, x => (x.Value.ID, x.Value.EventState, x.Value.EventTime)).ToList(),
+				"Expected the orchestration of the job to be untouched.");
+			Assert.AreEqual(0, GetTriggeredEventIds(setup).Count, "Recovery must not execute orchestration.");
 		}
 
 		[TestMethod]

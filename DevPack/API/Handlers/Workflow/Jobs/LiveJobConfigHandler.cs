@@ -247,13 +247,25 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				return;
 			}
 
-			if (DidEventAlreadyTrigger(eventType)
-				|| (existingEvent.EventState == LiveEnums.EventState.Confirmed
-					&& existingEvent.EventTime.HasValue
-					&& (existingEvent.EventTime.Value <= _currentTime || existingEvent.EventTime.Value == GetEventTimeForEventType(eventType))))
+			if (DidEventAlreadyTrigger(eventType) || IsConfirmedEventDueAndNotRescheduled(existingEvent, eventType))
 			{
 				_preservedEventIds.Add(existingEvent.ID);
 			}
+		}
+
+		private bool IsConfirmedEventDueAndNotRescheduled(Live.OrchestrationEventConfiguration existingEvent, LiveEnums.EventType eventType)
+		{
+			if (existingEvent.EventState != LiveEnums.EventState.Confirmed || !existingEvent.EventTime.HasValue)
+			{
+				return false;
+			}
+
+			var newEventTime = GetEventTimeForEventType(eventType);
+
+			// An event that is already overdue is left to Live, unless it is deliberately moved to a time that is still
+			// ahead (even if that is within the minimum scheduling time), because that one has to be handed off again.
+			return existingEvent.EventTime.Value == newEventTime
+				|| (existingEvent.EventTime.Value <= _currentTime && newEventTime <= _currentTime);
 		}
 
 		private void CancelEventsIfNotAlreadyTriggered()

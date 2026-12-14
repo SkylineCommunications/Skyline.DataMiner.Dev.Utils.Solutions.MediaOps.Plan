@@ -187,8 +187,8 @@
 				return;
 			}
 
-			synchronizationPreviousState = new Job(planApi, stored).State;
 			var state = stored.Status;
+			synchronizationPreviousState = EnumExtensions.MapEnum<Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum, JobState>(state);
 			var confirmed = Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Confirmed;
 			var running = Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Running;
 			var completed = Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Completed;
