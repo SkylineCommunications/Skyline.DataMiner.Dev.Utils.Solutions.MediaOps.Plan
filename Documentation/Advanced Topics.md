@@ -390,8 +390,9 @@ OrchestrationInputValues values = details.GetDynamicInputValues();
 ## Orchestration State
 
 During Plan synchronization, an existing Confirmed scheduled event that is already due is preserved instead of being
-triggered immediately by Plan. An event deliberately rescheduled into the future can still be updated. Preserving an event
-does not itself detect or fail a missed orchestration.
+triggered immediately by Plan. If a new or deliberately rescheduled event falls inside Live's five-second scheduling window
+before the configuration can be saved, Plan hands it off for immediate execution after saving. An unchanged occurrence
+stays with the scheduler. Preserving an event does not itself detect or fail a missed orchestration.
 
 Orchestration events (`OrchestrationEventType.PrerollStart` / `PrerollStop` / `PostrollStart` / `PostrollStop`) are reported back onto the job as they execute, independently of the job's own lifecycle state (`JobState`). This lets custom automation confirm that a specific automation step actually ran, without having to infer it from timing alone:
 

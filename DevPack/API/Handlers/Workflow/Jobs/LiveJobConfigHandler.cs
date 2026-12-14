@@ -28,6 +28,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		private readonly ReferenceDefinitionCache _referenceDefinitions;
 		private readonly Live.OrchestrationJobConfiguration _liveConfiguration;
 		private readonly HashSet<Guid> _preservedEventIds = new HashSet<Guid>();
+		private readonly HashSet<Guid> _newOrRescheduledEventIds = new HashSet<Guid>();
 		private readonly Lazy<Dictionary<long, ConnectivityLevel>> _lazyLevelsByNumber;
 		private readonly Lazy<Dictionary<Guid, Resource>> _lazyResourcesById;
 		private readonly Lazy<Dictionary<Guid, ResourcePool>> _lazyResourcePoolsById;
@@ -183,18 +184,59 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				throw new NotSupportedException("Unexpected job state: " + _targetState);
 			}
 
-			if (_preservedEventIds.Count == 0)
-			{
-				_planApi.LiveApi.Orchestration.SaveOrchestrationJobConfiguration(_liveConfiguration);
-			}
-			else
-			{
-				_planApi.LiveApi.Orchestration.SaveOrchestrationJobConfigurationPreservingEvents(_liveConfiguration, _preservedEventIds);
-			}
+			SaveConfiguration(eventsToTrigger);
 
 			if (eventsToTrigger.Any())
 			{
 				_planApi.LiveApi.Orchestration.ExecuteEventsNowInBackground(eventsToTrigger);
+			}
+		}
+
+		private void SaveConfiguration(List<Live.OrchestrationEvent> eventsToTrigger)
+		{
+			while (true)
+			{
+				try
+				{
+					if (_preservedEventIds.Count == 0)
+					{
+						_planApi.LiveApi.Orchestration.SaveOrchestrationJobConfiguration(_liveConfiguration);
+					}
+					else
+					{
+						_planApi.LiveApi.Orchestration.SaveOrchestrationJobConfigurationPreservingEvents(_liveConfiguration, _preservedEventIds);
+					}
+
+					return;
+				}
+				catch (InvalidOperationException ex) when ((_targetState == JobState.Confirmed || _targetState == JobState.Running)
+					&& (ex.Message == "Cannot save/update an event with 'Confirmed' state that starts in less than 5 seconds."
+						|| ex.Message == "Job cannot contain an event with 'Confirmed' state in the past."))
+				{
+					// Live's two timing checks have no typed error and run before scheduling or writing these events.
+					// Each retry removes at least one Confirmed event from timing validation.
+					var cutoff = DateTimeOffset.UtcNow + EventMinSchTime;
+					var dueEvents = _liveConfiguration.OrchestrationEvents
+						.Where(e => e.EventState == LiveEnums.EventState.Confirmed && e.EventTime < cutoff && !_preservedEventIds.Contains(e.ID))
+						.ToList();
+					if (dueEvents.Count == 0)
+					{
+						throw;
+					}
+
+					foreach (var dueEvent in dueEvents)
+					{
+						if (_newOrRescheduledEventIds.Contains(dueEvent.ID))
+						{
+							dueEvent.EventState = LiveEnums.EventState.Draft;
+							eventsToTrigger.Add(dueEvent);
+						}
+						else
+						{
+							_preservedEventIds.Add(dueEvent.ID);
+						}
+					}
+				}
 			}
 		}
 
@@ -306,7 +348,16 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				return true;
 			}
 
-			SetEventConfig(eventType, LiveEnums.EventState.Confirmed);
+			// SetEventConfig mutates the stored snapshot. Remember who owns this occurrence in case it
+			// crosses Live's scheduling cutoff before the configuration is validated.
+			var newOccurrence = existingEvent == null || existingEvent.EventTime != GetEventTimeForEventType(eventType)
+				|| (existingEvent.EventState != LiveEnums.EventState.Confirmed && !DidEventAlreadyTrigger(eventType));
+			var scheduledEvent = SetEventConfig(eventType, LiveEnums.EventState.Confirmed);
+			if (newOccurrence)
+			{
+				_newOrRescheduledEventIds.Add(scheduledEvent.ID);
+			}
+
 			return false;
 		}
 

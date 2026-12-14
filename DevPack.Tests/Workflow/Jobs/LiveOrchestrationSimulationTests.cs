@@ -547,25 +547,35 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		}
 
 		[TestMethod]
-		[DataRow(3, 1)]
-		[DataRow(5, 0)]
-		public void SynchronizeLive_OverdueEventRescheduledNearImmediateThreshold_HandsItOffOnlyWhenWithinThreshold(int secondsAhead, int expectedTriggers)
+		[DataRow(3, 2)]
+		[DataRow(5, 2)]
+		[DataRow(8, -2)]
+		public void SynchronizeLive_RescheduleInsideLiveCutoff_HandsOffChangedOccurrenceOnce(int secondsAheadAtPlanning, int secondsAheadAtSave)
 		{
 			var setup = CreateSetup();
 			var now = DateTime.UtcNow.RoundToNextSecond();
 			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
 			var eventId = GetConfirmedEventsOfHealthyConfiguration(setup, job)[LiveEnums.EventType.PrerollStart].ID;
 			SetOrchestrationEventTime(setup, eventId, now.AddMinutes(-10));
-			job.PreRollStart = now.AddSeconds(secondsAhead);
+			// Put the changed start and an unchanged stop at the same instant. Live reads its own clock
+			// at save time, after Plan's snapshot; neither a sleep nor a lucky subsecond rounding is needed.
+			var eventTime = DateTime.UtcNow.RoundToNextSecond().AddSeconds(secondsAheadAtSave);
+			var planningTime = eventTime.AddSeconds(-secondsAheadAtPlanning);
+			var unchangedStop = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStop);
+			SetOrchestrationEventTime(setup, unchangedStop.ID, eventTime);
+			job.PreRollStart = job.Start = eventTime;
 
-			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, now);
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, planningTime);
 
-			var stored = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart);
-			Assert.AreEqual(job.PreRollStart, stored.EventTime, "Expected the deliberate reschedule to replace the overdue time.");
-			Assert.AreEqual(expectedTriggers, GetTriggerCount(setup, eventId));
-			Assert.AreEqual(expectedTriggers, GetTriggeredEventIds(setup).Count);
-			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, now);
-			Assert.AreEqual(expectedTriggers, GetTriggerCount(setup, eventId), "Repeating synchronization must not hand off the same occurrence twice.");
+			var stored = GetLiveConfiguration(setup, job);
+			Assert.AreEqual(job.PreRollStart, GetEvent(stored, LiveEnums.EventType.PrerollStart).EventTime);
+			Assert.AreEqual(1, GetTriggerCount(setup, eventId));
+			Assert.AreEqual(LiveEnums.EventState.Confirmed, GetEvent(stored, LiveEnums.EventType.PrerollStop).EventState);
+			Assert.AreEqual(unchangedStop.SchedulerReference, GetEvent(stored, LiveEnums.EventType.PrerollStop).SchedulerReference);
+
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, planningTime);
+			Assert.AreEqual(1, GetTriggerCount(setup, eventId), "Repeating synchronization must not hand off the same occurrence twice.");
+			Assert.AreEqual(0, GetTriggerCount(setup, unchangedStop.ID), "The unchanged occurrence belongs to the scheduler.");
 		}
 
 		[TestMethod]
