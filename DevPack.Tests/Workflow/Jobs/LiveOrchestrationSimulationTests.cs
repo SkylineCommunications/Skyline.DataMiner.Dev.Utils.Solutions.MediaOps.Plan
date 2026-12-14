@@ -579,6 +579,61 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		}
 
 		[TestMethod]
+		[DataRow(3, 2)]
+		[DataRow(5, 2)]
+		[DataRow(8, -2)]
+		public void SynchronizeLive_FirstSaveCrossesLiveCutoff_HandsOffNewOccurrencesOnce(int secondsAheadAtPlanning, int secondsAheadAtSave)
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25));
+			Assert.AreEqual(0, setup.LiveApi.Orchestration.GetOrCreateNewOrchestrationJobConfiguration(job.Id.ToString()).OrchestrationEvents.Count, "Expected no existing Live configuration.");
+
+			// Live reads its own clock at save time, after Plan's snapshot, so the pre-roll events cross the cutoff
+			// while the later events stay scheduled.
+			var eventTime = DateTime.UtcNow.RoundToNextSecond().AddSeconds(secondsAheadAtSave);
+			var planningTime = eventTime.AddSeconds(-secondsAheadAtPlanning);
+			job.PreRollStart = job.Start = eventTime;
+
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, planningTime);
+
+			var stored = GetLiveConfiguration(setup, job);
+			Assert.AreEqual(4, stored.OrchestrationEvents.Count, "Expected the four orchestration events of the job.");
+			var preRollStart = GetEvent(stored, LiveEnums.EventType.PrerollStart);
+			var preRollStop = GetEvent(stored, LiveEnums.EventType.PrerollStop);
+			Assert.AreEqual(eventTime, preRollStart.EventTime?.UtcDateTime);
+			Assert.AreEqual(eventTime, preRollStop.EventTime?.UtcDateTime);
+			Assert.AreEqual(1, GetTriggerCount(setup, preRollStart.ID));
+			Assert.AreEqual(1, GetTriggerCount(setup, preRollStop.ID));
+			foreach (var eventType in new[] { LiveEnums.EventType.PostrollStart, LiveEnums.EventType.PostrollStop })
+			{
+				var laterEvent = GetEvent(stored, eventType);
+				Assert.AreEqual(LiveEnums.EventState.Confirmed, laterEvent.EventState);
+				Assert.IsNotNull(laterEvent.SchedulerReference);
+				Assert.AreEqual(0, GetTriggerCount(setup, laterEvent.ID));
+			}
+
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, planningTime);
+
+			var repeated = GetLiveConfiguration(setup, job);
+			CollectionAssert.AreEquivalent(stored.OrchestrationEvents.Select(x => x.ID).ToList(), repeated.OrchestrationEvents.Select(x => x.ID).ToList());
+			Assert.AreEqual(1, GetTriggerCount(setup, preRollStart.ID), "Repeating synchronization must not hand off the same occurrence twice.");
+			Assert.AreEqual(1, GetTriggerCount(setup, preRollStop.ID), "Repeating synchronization must not hand off the same occurrence twice.");
+			Assert.AreEqual(0, GetTriggerCount(setup, GetEvent(repeated, LiveEnums.EventType.PostrollStart).ID));
+			Assert.AreEqual(0, GetTriggerCount(setup, GetEvent(repeated, LiveEnums.EventType.PostrollStop).ID));
+		}
+
+		[TestMethod]
+		public void AddLockManagerElement_ExplicitAddressInUse_Throws()
+		{
+			var dms = MediaOpsPlanSimulation.Create();
+			dms.AddLockManagerElement("A", 1, 900);
+
+			Assert.ThrowsException<ArgumentException>(() => dms.AddLockManagerElement("B", 1, 900));
+			dms.AddLockManagerElement("B", 2, 900);
+		}
+
+		[TestMethod]
 		public void SynchronizeLive_ScheduledEventWithinImmediateThreshold_LeavesItToScheduler()
 		{
 			var setup = CreateSetup();

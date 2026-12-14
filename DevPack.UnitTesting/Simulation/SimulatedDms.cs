@@ -195,6 +195,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		/// <param name="dmaId">The DataMiner Agent ID hosting the element.</param>
 		/// <param name="elementId">The element ID. When omitted, an ID that no other element of the agent uses is chosen.</param>
 		/// <returns>The created simulated element.</returns>
+		/// <exception cref="ArgumentException">An element with the given DataMiner Agent and element ID already exists.</exception>
 		public SimulatedElement AddLockManagerElement(string name, int dmaId = 1, int? elementId = null)
 		{
 			if (String.IsNullOrWhiteSpace(name))
@@ -202,7 +203,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 				throw new ArgumentException($"'{nameof(name)}' cannot be null or whitespace.", nameof(name));
 			}
 
-			var element = AddElement(name, dmaId, elementId ?? GetNextFreeElementId(dmaId), SimulatedLockManager.ProtocolName);
+			var id = elementId ?? GetNextFreeElementId(dmaId);
+			if (_elements.Any(x => x.DmaId == dmaId && x.ElementId == id))
+			{
+				throw new ArgumentException($"An element with ID {dmaId}/{id} already exists.", nameof(elementId));
+			}
+
+			var element = AddElement(name, dmaId, id, SimulatedLockManager.ProtocolName);
 			_lockManagers.Add(new SimulatedLockManager(this, element));
 
 			return element;
