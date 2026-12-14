@@ -423,7 +423,7 @@ api.Jobs.SetOrchestrationState(jobId, new OrchestrationUpdateDetails
 
 ### Start actions failures
 
-Every job reservation sets its `OnStartActionsFailureEvent` to the `MediaOps_SRM_StartActionsFailure` script. When the Resource Manager cannot start the reservation (for example because the element of a resource is not active), it doesn't run the reservation's start event, so the job is not transitioned to running. Instead it runs that script, which reports the failure with `api.Jobs.ReportStartActionsFailure(jobId, failures)`:
+Every job reservation sets its `OnStartActionsFailureEvent` to the `MediaOps_SRM_Scheduling Actions` script, the script that also runs the reservation's start and stop events. When the Resource Manager cannot start the reservation (for example because the element of a resource is not active), it doesn't run the reservation's start event, so the job is not transitioned to running. Instead it runs that script through its `OnSrmStartActionsFailure` entry point, which reports the failure with `api.Jobs.ReportStartActionsFailure(jobId, failures)`:
 
 ```csharp
 api.Jobs.ReportStartActionsFailure(jobId, new[]

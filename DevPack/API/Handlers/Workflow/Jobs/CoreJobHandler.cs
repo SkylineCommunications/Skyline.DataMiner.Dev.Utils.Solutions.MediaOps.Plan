@@ -25,9 +25,9 @@
 
 		internal const string StartActionsFailureEventName = "OnStartActionsFailureEvent";
 
-		// Runs through the OnSrmStartActionsFailure entry point when the Resource Manager cannot start the reservation, for
-		// example because the element of a resource is not active, so the job reports the failure instead of staying Confirmed.
-		internal const string StartActionsFailureScriptName = "MediaOps_SRM_StartActionsFailure";
+		// Runs the reservation's START/STOP events and, through its OnSrmStartActionsFailure entry point, the start actions
+		// failure event, so a job whose reservation can't start reports the failure instead of staying Confirmed.
+		internal const string ReservationActionsScriptName = "MediaOps_SRM_Scheduling Actions";
 
 		// Allows the reservation end event to fire slightly before the reservation stop time (or a small clock
 		// difference between the script host and SRM) while the reservation is still reported as Ongoing.
@@ -157,7 +157,7 @@
 
 		private static string ComposeReservationActionScriptConfig(Guid reservationId, string action)
 		{
-			return $"Script:MediaOps_SRM_Scheduling Actions||Reservation ID={reservationId};Action={action}|||NoConfirmation,NoSetCheck,Asynchronous";
+			return $"Script:{ReservationActionsScriptName}||Reservation ID={reservationId};Action={action}|||NoConfirmation,NoSetCheck,Asynchronous";
 		}
 
 		// Errors translated from core reservation errors are only aware of the reservation, not of the job it belongs to.
@@ -917,7 +917,7 @@
 
 		private static bool SyncStartActionsFailureEvent(CoreReservation reservation)
 		{
-			var expectedScript = $"Script:{StartActionsFailureScriptName}";
+			var expectedScript = $"Script:{ReservationActionsScriptName}";
 			var current = reservation.OnStartActionsFailureEvent;
 
 			if (current != null
