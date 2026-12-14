@@ -1060,6 +1060,33 @@
 			}
 		}
 
+		public void ReportStartActionsFailure(Guid jobId, IEnumerable<StartActionsFailure> failures)
+		{
+			if (jobId == Guid.Empty)
+			{
+				throw new ArgumentException("The job ID cannot be empty.", nameof(jobId));
+			}
+
+			if (failures == null)
+			{
+				throw new ArgumentNullException(nameof(failures));
+			}
+
+			var failureList = failures.ToList();
+			if (failureList.Count == 0 || failureList.Any(x => x == null))
+			{
+				throw new ArgumentException("At least one failure is required and none can be null.", nameof(failures));
+			}
+
+			PlanApi.Logger.Information(this, "Received start actions failure for job {0}: {1}", [jobId, String.Join("; ", failureList.Select(x => $"{x.Reason} ({x.CoreResourceId})"))]);
+
+			if (!DomJobHandler.TryReportStartActionsFailure(PlanApi, jobId, failureList, out var result))
+			{
+				PlanApi.Logger.Error(this, "Failed to report the start actions failure on job {0}.", [jobId]);
+				result.ThrowSingleException(jobId);
+			}
+		}
+
 		private static string GetOrchestrationErrorCode(OrchestrationEventType eventType)
 		{
 			switch (eventType)

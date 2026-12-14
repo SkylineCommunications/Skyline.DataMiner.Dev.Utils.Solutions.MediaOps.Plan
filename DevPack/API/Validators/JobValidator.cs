@@ -24,6 +24,16 @@
 	{
 		private const int MaxErrorMessageLength = 300;
 
+		private static readonly string[] StartActionsFailureBlockingErrorCodes =
+		[
+			GenericJobValidationError.ErrorCode,
+			DomResourceNotFoundJobValidationError.ErrorCode,
+			CoreResourceNotFoundJobValidationError.ErrorCode,
+			DomResourceInvalidJobValidationError.ErrorCode,
+			CoreResourceUnavailableJobValidationError.ErrorCode,
+			ResourceElementUnavailableJobValidationError.ErrorCode,
+		];
+
 		private readonly IMediaOpsLiveApi liveApi;
 		private readonly MediaOpsPlanApi planApi;
 		private readonly bool recheckRaisedElementErrorsOnly;
@@ -83,7 +93,25 @@
 				}
 			}
 
+			foreach (var result in results.Values)
+			{
+				KeepStartActionsFailureWhileUnresolved(result);
+			}
+
 			return jobList.Select(job => results[job]).ToList().AsReadOnly();
+		}
+
+		// A start actions failure is reported by the Resource Manager, not detected by the validation, so the error that is
+		// already on the job is kept as long as one of its resources is still unavailable (or the validation failed).
+		private static void KeepStartActionsFailureWhileUnresolved(JobValidationResult result)
+		{
+			var existing = result.Job.Errors.FirstOrDefault(error => error.Code == StartActionsFailedJobValidationError.ErrorCode);
+			if (existing == null || !StartActionsFailureBlockingErrorCodes.Any(result.HasError))
+			{
+				return;
+			}
+
+			result.SetError(new StartActionsFailedJobValidationError(existing.Message));
 		}
 
 		private ValidationContext BuildContext(IReadOnlyCollection<Job> jobs)

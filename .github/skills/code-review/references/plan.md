@@ -57,7 +57,7 @@ Start in `DevPack/API/Objects/Workflow/`, corresponding `Repositories/Workflow/`
 | Validation | `JobValidator`, `JobReferenceValidator`, `JobReferenceResolution`, `JobNodeResourceRequirementsValidator`, `JobNodeGraphPostRollFreezeValidator` |
 | Recurrence | Recurring-job repositories/objects/handlers and occurrence generation; Plan solution generator script when reached |
 | Tests | `DevPack.Tests/Workflow/{Jobs,RecurringJobs,JobSettings,SchedulingProperties}/` |
-| External callbacks | Plan solution `MediaOps_SRM_Scheduling Actions/`, `MediaOps_SRM_QuarantineHandling/`, `SCH-AS-RecurringJobs_Generator/` |
+| External callbacks | Plan solution `MediaOps_SRM_Scheduling Actions/`, `MediaOps_SRM_QuarantineHandling/`, `MediaOps_SRM_StartActionsFailure/`, `SCH-AS-RecurringJobs_Generator/` |
 
 ### Contracts to investigate when affected
 

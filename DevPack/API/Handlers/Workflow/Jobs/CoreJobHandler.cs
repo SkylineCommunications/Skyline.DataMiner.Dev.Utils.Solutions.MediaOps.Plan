@@ -23,6 +23,12 @@
 	{
 		internal const string JobIdPropertyName = "Job ID";
 
+		internal const string StartActionsFailureEventName = "OnStartActionsFailureEvent";
+
+		// Runs through the OnSrmStartActionsFailure entry point when the Resource Manager cannot start the reservation, for
+		// example because the element of a resource is not active, so the job reports the failure instead of staying Confirmed.
+		internal const string StartActionsFailureScriptName = "MediaOps_SRM_StartActionsFailure";
+
 		// Allows the reservation end event to fire slightly before the reservation stop time (or a small clock
 		// difference between the script host and SRM) while the reservation is still reported as Ongoing.
 		internal static readonly TimeSpan ReservationEndTolerance = TimeSpan.FromSeconds(1);
@@ -789,6 +795,13 @@
 
 				mapping.Reservation.Status = reservationStatus;
 
+				// A reservation that was saved before the start actions failure event existed only gets it on a save that
+				// changes the reservation, so it is also added when the reservation is confirmed, right before it starts.
+				if (reservationStatus == Skyline.DataMiner.Net.Messages.ReservationStatus.Confirmed)
+				{
+					SyncStartActionsFailureEvent(mapping.Reservation);
+				}
+
 				toUpdate.Add(mapping.Reservation);
 				domJobsByReservationId[mapping.Reservation.ID] = mapping.Job;
 			}
@@ -833,6 +846,7 @@
 			updateRequired |= SyncProperties(job, reservation);
 			updateRequired |= SyncTime(job, ref reservation);
 			updateRequired |= SyncEvents(reservation);
+			updateRequired |= SyncStartActionsFailureEvent(reservation);
 			updateRequired |= SyncResources(job, reservation, releaseQuarantinedUsage);
 
 			return updateRequired;
@@ -898,6 +912,22 @@
 			}
 
 			reservation.QuarantineHandlingScriptName = expected;
+			return true;
+		}
+
+		private static bool SyncStartActionsFailureEvent(CoreReservation reservation)
+		{
+			var expectedScript = $"Script:{StartActionsFailureScriptName}";
+			var current = reservation.OnStartActionsFailureEvent;
+
+			if (current != null
+				&& string.Equals(current.Name, StartActionsFailureEventName, StringComparison.Ordinal)
+				&& string.Equals(current.Script, expectedScript, StringComparison.Ordinal))
+			{
+				return false;
+			}
+
+			reservation.OnStartActionsFailureEvent = new Skyline.DataMiner.Net.Messages.ReservationEvent(StartActionsFailureEventName, expectedScript);
 			return true;
 		}
 

@@ -421,6 +421,21 @@ api.Jobs.SetOrchestrationState(jobId, new OrchestrationUpdateDetails
 - A resource linked to an element (element and virtual function resources) whose element is paused, stopped, in error or no longer exists is reported with `ResourceElementUnavailableJobValidationError` (`J106`). One error lists every affected resource, the resource nodes are flagged (`JobResourceNode.HasError`) and their IDs are in `result.ElementUnavailableNodeIds`. The element states are read from the DataMiner System on every validation.
 - A job update clears the error and the node flags once the element is available again, but never raises them; only a validation does. A save therefore only reads the elements of the flagged nodes of a job that reports `J106`, so ordinary saves don't read element states.
 
+### Start actions failures
+
+Every job reservation sets its `OnStartActionsFailureEvent` to the `MediaOps_SRM_StartActionsFailure` script. When the Resource Manager cannot start the reservation (for example because the element of a resource is not active), it doesn't run the reservation's start event, so the job is not transitioned to running. Instead it runs that script, which reports the failure with `api.Jobs.ReportStartActionsFailure(jobId, failures)`:
+
+```csharp
+api.Jobs.ReportStartActionsFailure(jobId, new[]
+{
+    new StartActionsFailure("ResourceElementNotActive", coreResourceId, resourceName),
+});
+```
+
+- The job gets `StartActionsFailedJobValidationError` (`J107`) and the resource nodes of the failing resources are flagged. The job stays Confirmed, so an operator can fix the resource and start the job manually.
+- A job update keeps `J107`. `SyncToJob` keeps it while one of the job's resources is still unavailable (`J101`–`J104`, `J106`) and removes it once they are all available again. The transition of the job to running removes it as well. The node flags it raised follow the same lifetime.
+- Reservations saved by an older version get the event on their next save that changes the reservation, or when they are confirmed.
+
 ## Eligible Resources
 
 `api.Resources.GetEligibleResources(EligibleResourcesContext)` finds resources that satisfy a set of capability/capacity requirements for a time range, together with how much of their capacity is already consumed:

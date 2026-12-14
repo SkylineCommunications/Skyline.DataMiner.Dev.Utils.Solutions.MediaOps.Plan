@@ -263,6 +263,127 @@
 			}
 		}
 
+		// Bypasses update validation, reservation and Live sync, like TrySetError, so only the start actions failure error and
+		// the error state of the resource nodes are written.
+		internal static bool TryReportStartActionsFailure(MediaOpsPlanApi planApi, Guid jobId, ICollection<StartActionsFailure> failures, out DomInstanceBulkOperationResult<DomJob> result)
+		{
+			var handler = new DomJobHandler(planApi);
+			handler.ReportStartActionsFailure(jobId, failures);
+
+			result = new DomInstanceBulkOperationResult<DomJob>(handler.SuccessfulItems, handler.UnsuccessfulItems, handler.TraceDataPerItem);
+
+			return !result.HasFailures;
+		}
+
+		private void ReportStartActionsFailure(Guid jobId, ICollection<StartActionsFailure> failures)
+		{
+			if (jobId == Guid.Empty)
+			{
+				throw new ArgumentException("The job ID cannot be empty.", nameof(jobId));
+			}
+
+			if (failures == null)
+			{
+				throw new ArgumentNullException(nameof(failures));
+			}
+
+			// The job is only needed for its lock, so it isn't read here; the stored job is read under the lock.
+			var lockResult = planApi.LockManager.LockAndExecute([new Job(jobId)], jobs => ReportStartActionsFailureLocked(jobs.Single().Id, failures));
+			ReportError(lockResult);
+		}
+
+		private void ReportStartActionsFailureLocked(Guid jobId, ICollection<StartActionsFailure> failures)
+		{
+			// Same short retry as SetErrorLocked: only a status transition that doesn't wait for the job lock can land
+			// between the re-read and the write.
+			const int maxAttempts = 3;
+			const int retryDelayMs = 100;
+
+			for (int attempt = 1; ; attempt++)
+			{
+				var storedJob = planApi.DomHelpers.SlcWorkflowHelper.GetJobs([jobId]).FirstOrDefault();
+				if (storedJob == null)
+				{
+					ReportError(jobId, new JobNotFoundError { ErrorMessage = $"Job with ID '{jobId}' no longer exists.", Id = jobId });
+					return;
+				}
+
+				var job = new Job(planApi, storedJob);
+				StartActionsFailureReport.Apply(planApi, job, failures);
+				job.ActionRequired = RequiresAction(new ConfigurationStateCalculator(planApi, planApi.LiveApi, [job]), job);
+
+				var changedInstances = GetJobsWithChanges([job], new Dictionary<Guid, DomJob> { [jobId] = storedJob })
+					.Where(IsValid)
+					.Select(x => x.Instance)
+					.ToList();
+				if (changedInstances.Count == 0)
+				{
+					if (IsValid(job))
+					{
+						ReportSuccess(storedJob);
+					}
+
+					return;
+				}
+
+				planApi.DomHelpers.SlcWorkflowHelper.DomHelper.DomInstances.TryCreateOrUpdateInBatches(changedInstances, out var domResult);
+
+				if (attempt < maxAttempts && HasOnlyStatusChangeFailures(domResult))
+				{
+					System.Threading.Thread.Sleep(retryDelayMs);
+					continue;
+				}
+
+				foreach (var id in domResult.UnsuccessfulIds)
+				{
+					ReportError(id.Id);
+
+					if (domResult.TraceDataPerItem.TryGetValue(id, out var traceData))
+					{
+						var mediaOpsTraceData = new MediaOpsTraceData();
+						mediaOpsTraceData.Add(new MediaOpsErrorData() { ErrorMessage = traceData.ToString() });
+
+						PassTraceData(id.Id, mediaOpsTraceData);
+					}
+				}
+
+				ReportSuccess(domResult.SuccessfulItems.Select(x => new DomJob(x)).ToArray());
+				return;
+			}
+		}
+
+		// A job that starts after all no longer has a failed start. The job is revalidated like an update, so the node errors
+		// that were only kept for the failure are cleared too. This is best effort: the job did transition, so a failed write
+		// is only logged and the next validation (SyncToJob) removes the error instead.
+		private DomJob RemoveStartActionsFailureError(DomJob domJob)
+		{
+			if (!domJob.Errors.Any(x => x.ErrorCode == StartActionsFailedJobValidationError.ErrorCode))
+			{
+				return domJob;
+			}
+
+			try
+			{
+				var job = new Job(planApi, domJob);
+				job.RemoveError(StartActionsFailedJobValidationError.ErrorCode);
+				ClearResolvedValidationErrors([job]);
+
+				planApi.DomHelpers.SlcWorkflowHelper.DomHelper.DomInstances.TryCreateOrUpdateInBatches([job.GetInstanceWithChanges().ToInstance()], out var domResult);
+				if (domResult.SuccessfulItems.Count > 0)
+				{
+					return new DomJob(domResult.SuccessfulItems.Single());
+				}
+
+				planApi.Logger.Warning(this, $"Failed to remove the start actions failure error from job {domJob.ID.Id}.");
+			}
+			catch (Exception ex)
+			{
+				planApi.Logger.Warning(this, $"Failed to remove the start actions failure error from job {domJob.ID.Id}: {ex}");
+			}
+
+			return domJob;
+		}
+
 		private void CreateOrUpdate(ICollection<Job> apiJobs)
 		{
 			if (apiJobs == null)
@@ -1449,6 +1570,7 @@
 			{
 				latestDomJob = new DomJob(planApi.DomHelpers.SlcWorkflowHelper.DomHelper.DomInstances.DoStatusTransition(domJob.ID, Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.Transitions.Confirmed_To_Running));
 				reachedState = JobState.Running;
+				latestDomJob = RemoveStartActionsFailureError(latestDomJob);
 
 				if (reservationStatus == Net.Messages.ReservationStatus.Ended)
 				{
@@ -2421,7 +2543,7 @@
 				try
 				{
 					var transitionedInstance = planApi.DomHelpers.SlcWorkflowHelper.DomHelper.DomInstances.DoStatusTransition(domJob.ID, Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.Transitions.Confirmed_To_Running);
-					ReportSuccess(new DomJob(transitionedInstance));
+					ReportSuccess(RemoveStartActionsFailureError(new DomJob(transitionedInstance)));
 				}
 				catch (Exception ex)
 				{
