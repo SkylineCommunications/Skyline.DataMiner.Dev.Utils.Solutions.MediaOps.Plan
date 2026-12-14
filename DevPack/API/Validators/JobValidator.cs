@@ -26,13 +26,20 @@
 
 		private readonly IMediaOpsLiveApi liveApi;
 		private readonly MediaOpsPlanApi planApi;
+		private readonly bool recheckRaisedElementErrorsOnly;
 
 		/// <summary>Initializes a new instance of the <see cref="JobValidator"/> class.</summary>
 		/// <param name="planApi">The MediaOps Plan API used to retrieve validation data.</param>
-		public JobValidator(MediaOpsPlanApi planApi)
+		/// <param name="recheckRaisedElementErrorsOnly">
+		/// When <see langword="true"/> (the revalidation of a job update), only the elements of the resource nodes that
+		/// are flagged on a job that already reports <see cref="ResourceElementUnavailableJobValidationError"/> are read,
+		/// as an update only clears that error and never raises it. This keeps element reads out of ordinary saves.
+		/// </param>
+		public JobValidator(MediaOpsPlanApi planApi, bool recheckRaisedElementErrorsOnly = false)
 		{
 			this.planApi = planApi ?? throw new ArgumentNullException(nameof(planApi));
 			this.liveApi = planApi.LiveApi;
+			this.recheckRaisedElementErrorsOnly = recheckRaisedElementErrorsOnly;
 		}
 
 		/// <summary>Validates jobs using shared bulk reads for all referenced objects.</summary>
@@ -91,7 +98,13 @@
 				.ToDictionary(resource => resource.ID);
 
 			// Read on every validation (not through the API's cache), as element states change at any time.
-			var elementIds = resources.Values.Select(GetLinkedElementId).Where(id => id.HasValue).Select(id => id.Value).Distinct().ToList();
+			var elementIds = jobs
+				.SelectMany(job => GetActiveResourceNodes(job, now).Where(node => ChecksElement(job, node)))
+				.Select(node => resources.TryGetValue(node.ResourceId, out var resource) ? GetLinkedElementId(resource) : null)
+				.Where(id => id.HasValue)
+				.Select(id => id.Value)
+				.Distinct()
+				.ToList();
 			var elements = GetElements(elementIds);
 
 			var reservationsByJob = GetReservationsByJob(jobs);
@@ -109,7 +122,13 @@
 			var connectedObjects = jobs.SelectMany(job => FlowRuleEvaluator.GetConnectedObjects(job.NodeGraph)).Distinct().ToList();
 			var flowRulesByOwner = FlowRuleEvaluationHandler.ReadByOwner(planApi, connectedObjects);
 
-			return new ValidationContext(now, resources, coreResources, elements, reservationsByJob, virtualSignalGroupsById, liveIsInstalled, new ReferenceDefinitionCache(planApi), flowRulesByOwner);
+			return new ValidationContext(now, resources, coreResources, elements, ChecksElement, reservationsByJob, virtualSignalGroupsById, liveIsInstalled, new ReferenceDefinitionCache(planApi), flowRulesByOwner);
+		}
+
+		private bool ChecksElement(Job job, JobResourceNode node)
+		{
+			return !recheckRaisedElementErrorsOnly
+				|| (node.HasError && job.Errors.Any(error => error.Code == ResourceElementUnavailableJobValidationError.ErrorCode));
 		}
 
 		// One request per element; an element that doesn't exist (anymore) is left out, so it's reported as not found.
@@ -184,7 +203,7 @@
 					result.SetError(new DomResourceInvalidJobValidationError($"Resource '{resource.Name}' is not in complete state"));
 				}
 
-				if (TryGetElementUnavailableReason(resource, context, out var reason))
+				if (context.ChecksElement(job, node) && TryGetElementUnavailableReason(resource, context, out var reason))
 				{
 					unavailableElements[resource.Id] = $"'{resource.Name}' ({reason})";
 					result.AddElementUnavailableNodeId(node.Id);
@@ -712,6 +731,7 @@
 				IReadOnlyDictionary<Guid, Resource> resources,
 				IReadOnlyDictionary<Guid, CoreResource> coreResources,
 				IReadOnlyDictionary<DmsElementId, IDmsElement> elements,
+				Func<Job, JobResourceNode, bool> checksElement,
 				IReadOnlyDictionary<Job, ReservationInstance> reservationsByJob,
 				IDictionary<Guid, LiveVirtualSignalGroup> virtualSignalGroups,
 				bool liveIsInstalled,
@@ -722,6 +742,7 @@
 				Resources = resources;
 				CoreResources = coreResources;
 				Elements = elements;
+				ChecksElement = checksElement;
 				ReservationsByJob = reservationsByJob;
 				VirtualSignalGroups = virtualSignalGroups;
 				LiveIsInstalled = liveIsInstalled;
@@ -733,6 +754,7 @@
 			public IReadOnlyDictionary<Guid, Resource> Resources { get; }
 			public IReadOnlyDictionary<Guid, CoreResource> CoreResources { get; }
 			public IReadOnlyDictionary<DmsElementId, IDmsElement> Elements { get; }
+			public Func<Job, JobResourceNode, bool> ChecksElement { get; }
 			public IReadOnlyDictionary<Job, ReservationInstance> ReservationsByJob { get; }
 			public IDictionary<Guid, LiveVirtualSignalGroup> VirtualSignalGroups { get; }
 			public bool LiveIsInstalled { get; }

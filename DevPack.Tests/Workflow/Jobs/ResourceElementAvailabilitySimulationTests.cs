@@ -6,6 +6,7 @@
 	using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 	using RT_MediaOps.Plan.Extensions;
+	using RT_MediaOps.Plan.Simulation;
 
 	using Skyline.DataMiner.Net.Messages;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
@@ -155,6 +156,48 @@
 		}
 
 		[TestMethod]
+		public void Update_JobWithoutElementError_DoesNotReadElements()
+		{
+			var setup = new TestSetup();
+			var element = setup.AddElement("Encoder element");
+			var job = setup.CreateJob(setup.CreateElementResource("Encoder", element));
+			element.State = ElementState.Stopped;
+
+			var read = setup.CountingApi.Jobs.Read(job.Id);
+			read.Name = "Renamed";
+			setup.Counter.Reset();
+			var updated = setup.CountingApi.Jobs.Update(read);
+
+			Assert.AreEqual(0, setup.Counter.ElementReads, "An ordinary save must not read element states.");
+			Assert.IsFalse(updated.NodeGraph.Nodes.OfType<JobResourceNode>().Single().HasError);
+
+			setup.Counter.Reset();
+			setup.CountingApi.Jobs.Validate([updated]);
+			Assert.AreEqual(1, setup.Counter.ElementReads, "A validation must read the element states.");
+		}
+
+		[TestMethod]
+		public void Update_JobWithElementError_OnlyRereadsFlaggedNodes()
+		{
+			var setup = new TestSetup();
+			var stoppedElement = setup.AddElement("Stopped element");
+			var activeElement = setup.AddElement("Active element");
+			var job = setup.CreateJob(
+				setup.CreateElementResource("Encoder", stoppedElement),
+				setup.CreateElementResource("Decoder", activeElement));
+			stoppedElement.State = ElementState.Stopped;
+			job = setup.ValidateAndSync(job);
+
+			var read = setup.CountingApi.Jobs.Read(job.Id);
+			read.Name = "Renamed";
+			setup.Counter.Reset();
+			var updated = setup.CountingApi.Jobs.Update(read);
+
+			Assert.AreEqual(1, setup.Counter.ElementReads, "Only the element of the flagged node must be read.");
+			Assert.IsTrue(updated.Errors.Any(x => x.Code == ResourceElementUnavailableJobValidationError.ErrorCode));
+		}
+
+		[TestMethod]
 		public void Validate_UnmanagedResource_IsNotCheckedForAnElement()
 		{
 			var setup = new TestSetup();
@@ -185,12 +228,18 @@
 				});
 
 				Api = Dms.CreateConnection().GetMediaOpsPlanApi();
+				Counter = new CountingConnection(Dms.CreateConnection());
+				CountingApi = Counter.GetMediaOpsPlanApi();
 				pool = Api.ResourcePools.Complete(Api.ResourcePools.Create(new ResourcePool { Name = "Pool" }));
 			}
 
 			public SimulatedDms Dms { get; }
 
 			public IMediaOpsPlanApi Api { get; }
+
+			public CountingConnection Counter { get; }
+
+			public IMediaOpsPlanApi CountingApi { get; }
 
 			public SimulatedElement AddElement(string name)
 			{

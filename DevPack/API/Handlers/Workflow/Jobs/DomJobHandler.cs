@@ -526,7 +526,8 @@
 			}
 
 			var jobsWithChangedNodeStates = new List<Job>();
-			foreach (var result in new JobValidator(planApi).Validate(jobs))
+			// Element states are only rechecked for nodes flagged by an earlier validation, so ordinary saves don't read them.
+			foreach (var result in new JobValidator(planApi, recheckRaisedElementErrorsOnly: true).Validate(jobs))
 			{
 				if (result.ClearResolvedErrorsFromUpdate())
 				{

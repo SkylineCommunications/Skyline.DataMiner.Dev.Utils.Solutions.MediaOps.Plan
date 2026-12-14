@@ -47,6 +47,7 @@
 		private int resourceReads;
 		private int propertyReads;
 		private int propertyValuesReads;
+		private int elementReads;
 		private int maxPropertyReadClauses;
 		private int rejectedDomInstanceWrites;
 
@@ -106,6 +107,11 @@
 		internal int PropertyValuesReads => Volatile.Read(ref propertyValuesReads);
 
 		/// <summary>
+		/// Gets the number of element reads by ID.
+		/// </summary>
+		internal int ElementReads => Volatile.Read(ref elementReads);
+
+		/// <summary>
 		/// Gets or sets a value indicating whether the next configuration read fails, like a read that times out.
 		/// </summary>
 		internal bool FailNextConfigurationRead { get; set; }
@@ -132,6 +138,7 @@
 			Interlocked.Exchange(ref resourceReads, 0);
 			Interlocked.Exchange(ref propertyReads, 0);
 			Interlocked.Exchange(ref propertyValuesReads, 0);
+			Interlocked.Exchange(ref elementReads, 0);
 			Interlocked.Exchange(ref maxPropertyReadClauses, 0);
 
 			while (recurringJobReadFilters.TryDequeue(out _))
@@ -166,6 +173,10 @@
 				case ManagerStoreReadRequest<Parameter> _:
 				case ManagerStoreStartPagingRequest<Parameter> _:
 					Interlocked.Increment(ref profileParameterReads);
+					break;
+
+				case GetElementByIDMessage _:
+					Interlocked.Increment(ref elementReads);
 					break;
 			}
 		}
