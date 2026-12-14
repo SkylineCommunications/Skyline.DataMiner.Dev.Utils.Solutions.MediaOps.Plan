@@ -63,6 +63,22 @@ namespace RT_MediaOps.Plan.RST.ResourcePools
 			Assert.AreEqual(0, resourceIdsPerPool[emptyPool.Id].Count);
 		}
 
+		[TestMethod]
+		public void Delete_TwoPoolsSharingAResource_UnassignsTheResourceFromBoth()
+		{
+			// The resource is unassigned through the entry of every deleted pool and then saved once, so both pools must
+			// hand out the same resource object; separate copies per pool would save only one of the unassignments.
+			var setup = new Setup();
+			var poolA = setup.CreatePool("PoolA");
+			var poolB = setup.CreatePool("PoolB");
+			var keptPool = setup.CreatePool("KeptPool");
+			var shared = setup.CreateResource("Shared", complete: false, poolA, poolB, keptPool);
+
+			setup.Api.ResourcePools.Delete(new[] { poolA, poolB });
+
+			CollectionAssert.AreEquivalent(new[] { keptPool.Id }, setup.Api.Resources.Read(shared.Id).ResourcePoolIds.ToList(), "The resource still refers to a deleted pool.");
+		}
+
 		private sealed class Setup
 		{
 			internal Setup()
