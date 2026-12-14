@@ -19,6 +19,7 @@
 			DomResourceInvalidJobValidationError.ErrorCode,
 			CoreResourceUnavailableJobValidationError.ErrorCode,
 			QuarantinedReservationJobValidationError.ErrorCode,
+			ResourceElementUnavailableJobValidationError.ErrorCode,
 			VirtualSignalGroupNotFoundJobValidationError.ErrorCode,
 			VirtualSignalGroupInvalidRoleJobValidationError.ErrorCode,
 			TransitionToTentativeJobValidationError.ErrorCode,

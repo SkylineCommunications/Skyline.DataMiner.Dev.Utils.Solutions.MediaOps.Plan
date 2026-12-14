@@ -9,6 +9,7 @@
 	{
 		private readonly Dictionary<string, JobValidationError> errors = new Dictionary<string, JobValidationError>(StringComparer.Ordinal);
 		private readonly HashSet<string> quarantinedNodeIds = new HashSet<string>(StringComparer.Ordinal);
+		private readonly HashSet<string> elementUnavailableNodeIds = new HashSet<string>(StringComparer.Ordinal);
 
 		internal JobValidationResult(Job job)
 		{
@@ -26,6 +27,9 @@
 
 		/// <summary>Gets the job node IDs whose resource usages are quarantined.</summary>
 		public IReadOnlyCollection<string> QuarantinedNodeIds => quarantinedNodeIds;
+
+		/// <summary>Gets the job node IDs whose resource is linked to an element that is paused, stopped, in error or no longer exists.</summary>
+		public IReadOnlyCollection<string> ElementUnavailableNodeIds => elementUnavailableNodeIds;
 
 		/// <summary>Determines whether validation produced the specified error code.</summary>
 		public bool HasError(string errorCode)
@@ -60,7 +64,7 @@
 				changed = true;
 			}
 
-			return SyncQuarantinedNodeStates() || changed;
+			return SyncNodeErrorStates(node => quarantinedNodeIds.Contains(node.Id) || elementUnavailableNodeIds.Contains(node.Id)) || changed;
 		}
 
 		internal bool ClearResolvedErrorsFromUpdate()
@@ -78,19 +82,21 @@
 				changed = true;
 			}
 
-			return SyncQuarantinedNodeStates() || changed;
+			// An update only clears resolved states, so an unavailable element keeps an existing node error but does not
+			// raise a new one; that is left to the validation (SyncToJob), which also reports the error on the job.
+			return SyncNodeErrorStates(node => quarantinedNodeIds.Contains(node.Id) || (node.HasError && elementUnavailableNodeIds.Contains(node.Id))) || changed;
 		}
 
-		private bool SyncQuarantinedNodeStates()
+		private bool SyncNodeErrorStates(Func<JobResourceNode, bool> hasError)
 		{
 			var changed = false;
 
 			foreach (var node in Job.NodeGraph.Nodes.OfType<JobResourceNode>())
 			{
-				var hasError = quarantinedNodeIds.Contains(node.Id);
-				if (node.HasError != hasError)
+				var expected = hasError(node);
+				if (node.HasError != expected)
 				{
-					node.HasError = hasError;
+					node.HasError = expected;
 					changed = true;
 				}
 			}
@@ -113,6 +119,14 @@
 			if (!String.IsNullOrEmpty(nodeId))
 			{
 				quarantinedNodeIds.Add(nodeId);
+			}
+		}
+
+		internal void AddElementUnavailableNodeId(string nodeId)
+		{
+			if (!String.IsNullOrEmpty(nodeId))
+			{
+				elementUnavailableNodeIds.Add(nodeId);
 			}
 		}
 	}

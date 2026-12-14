@@ -40,7 +40,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 
 		private readonly ConcurrentBag<SimulatedConnection> _connections = new ConcurrentBag<SimulatedConnection>();
 		private readonly ConcurrentBag<InstalledAppInfo> _appPackages = new ConcurrentBag<InstalledAppInfo>();
-		private readonly ConcurrentBag<SimulatedElement> _elements = new ConcurrentBag<SimulatedElement>();
+		private readonly List<SimulatedElement> _elements = new List<SimulatedElement>();
 		private readonly ConcurrentDictionary<DomDefinitionId, DomDefinition> _domDefinitions = new ConcurrentDictionary<DomDefinitionId, DomDefinition>();
 		private readonly ConcurrentDictionary<DomBehaviorDefinitionId, DomBehaviorDefinition> _domBehaviorDefinitions = new ConcurrentDictionary<DomBehaviorDefinitionId, DomBehaviorDefinition>();
 
@@ -180,9 +180,35 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		public SimulatedElement AddElement(string name, int dmaId = 1, int elementId = 1, string protocolName = "Simulated Protocol", string protocolVersion = "Production")
 		{
 			var element = new SimulatedElement(dmaId, elementId, name, protocolName, protocolVersion);
-			_elements.Add(element);
+			lock (_elements)
+			{
+				// Newest first, as the ConcurrentBag that was used before returned the most recently added element first.
+				_elements.Insert(0, element);
+			}
 
 			return element;
+		}
+
+		/// <summary>
+		/// Removes a simulated element, as if it was deleted from the DataMiner System.
+		/// </summary>
+		/// <param name="dmaId">The DataMiner Agent ID hosting the element.</param>
+		/// <param name="elementId">The element ID.</param>
+		/// <returns><see langword="true"/> when the element existed; otherwise, <see langword="false"/>.</returns>
+		public bool RemoveElement(int dmaId, int elementId)
+		{
+			lock (_elements)
+			{
+				return _elements.RemoveAll(x => x.DmaId == dmaId && x.ElementId == elementId) > 0;
+			}
+		}
+
+		private List<SimulatedElement> GetElements()
+		{
+			lock (_elements)
+			{
+				return _elements.ToList();
+			}
 		}
 
 		/// <summary>
@@ -492,7 +518,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 
 		private IEnumerable<DMSMessage> HandleMessage(GetLiteElementInfo msg)
 		{
-			IEnumerable<SimulatedElement> elements = _elements;
+			IEnumerable<SimulatedElement> elements = GetElements();
 
 			if (!String.IsNullOrEmpty(msg.ProtocolName))
 			{
@@ -507,7 +533,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 
 		private IEnumerable<DMSMessage> HandleMessage(GetElementByIDMessage msg)
 		{
-			var element = _elements.FirstOrDefault(x => x.DmaId == msg.DataMinerID && x.ElementId == msg.ElementID);
+			var element = GetElements().FirstOrDefault(x => x.DmaId == msg.DataMinerID && x.ElementId == msg.ElementID);
 
 			if (element != null)
 			{
@@ -517,7 +543,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 
 		private IEnumerable<DMSMessage> HandleMessage(GetElementByNameMessage msg)
 		{
-			var element = _elements.FirstOrDefault(x => String.Equals(x.Name, msg.ElementName));
+			var element = GetElements().FirstOrDefault(x => String.Equals(x.Name, msg.ElementName));
 
 			if (element != null)
 			{
@@ -755,7 +781,10 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 			var dmaId = msg.DataMinerID > 0 ? msg.DataMinerID : 1;
 			var elementId = Interlocked.Increment(ref _nextElementId);
 
-			_elements.Add(new SimulatedElement(dmaId, elementId, msg.ElementName, msg.ProtocolName, msg.ProtocolVersion));
+			lock (_elements)
+			{
+				_elements.Insert(0, new SimulatedElement(dmaId, elementId, msg.ElementName, msg.ProtocolName, msg.ProtocolVersion));
+			}
 
 			yield return new AddElementResponseMessage(elementId);
 		}
