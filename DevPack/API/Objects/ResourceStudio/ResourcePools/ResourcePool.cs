@@ -139,6 +139,16 @@
 			ResourceStudioOrchestrationSettingsContext.LoadAll(resourcePools.Where(x => x != null).Select(x => x.orchestrationSettingsContext));
 		}
 
+		/// <summary>
+		/// Returns the stored orchestration settings of this pool as they were read, without reading anything.
+		/// </summary>
+		/// <param name="id">The ID of the stored settings.</param>
+		/// <returns>The settings as they were read, or <see langword="null"/> when they were not read.</returns>
+		internal StorageResourceStudio.ConfigurationInstance GetReadOrchestrationSettings(Guid id)
+		{
+			return orchestrationSettingsContext?.GetRead(id);
+		}
+
 		/// <inheritdoc/>
 		public override int GetHashCode()
 		{
@@ -331,7 +341,7 @@
 			updatedInstance.ResourcePoolOther.IconImage = IconImage;
 			updatedInstance.ResourcePoolOther.URL = Url;
 
-			updatedInstance.ConfigurationInfo.PoolConfiguration = orchestrationSettingsHolder.Id;
+			updatedInstance.ConfigurationInfo.PoolConfiguration = orchestrationSettingsHolder.ReferenceId;
 			updatedInstance.ConfigurationInfo.FlowRules = FlowRules.Id;
 
 			// Setting to null will not create a DOM section in storage.

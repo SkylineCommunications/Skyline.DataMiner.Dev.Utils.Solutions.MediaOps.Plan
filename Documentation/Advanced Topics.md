@@ -127,6 +127,8 @@ The job state follows the state of its core reservation (Pending ↔ Tentative, 
 
 Every transition method has a single-job overload (`Job` or `Guid`) and a batch overload (`IEnumerable<Job>` or `IEnumerable<Guid>`) that returns the updated jobs. `RecurringJob` follows a simpler, independent lifecycle: **Active → Completed** (`RecurringJobs.Complete`) and **Active → Cancelled** (`RecurringJobs.Cancel`).
 
+For recovery after a missed reservation event, `Jobs.SynchronizeStateWithResult(jobId)` reports the state observed under the job lock and the reconciled job. `Changed` compares those states for successful calls; it does not prove which actor performed a concurrent transition. A failed call can have partially transitioned the job, so re-read it to inspect its current state. Reconciliation does not execute orchestration or modify the reservation.
+
 ## Timing Constraints
 
 A job's timing window (`PreRollStart <= Start <= End <= PostRollEnd`) is validated as a whole, and further constrained depending on the job's current state:
@@ -307,6 +309,41 @@ var configurations = orchestrationSettings.Configurations;
 var events = orchestrationSettings.OrchestrationEvents;
 ```
 
+### Configured Orchestration Settings
+
+Workflows, jobs, recurring jobs, resource pools and their nodes always expose an `OrchestrationSettings` object. `IsConfigured` tells whether the object has settings of its own:
+
+- New settings are not configured. Saving the owner stores nothing for them.
+- Adding or setting capabilities, capacities, configurations or orchestration events marks the settings as configured, also when an empty collection is set. Removing values never changes this.
+- Configured settings are stored when the owner is saved, also when they hold no values. They are read back as configured.
+- Setting `IsConfigured` to `false` removes all values. Saving the owner then removes the stored settings.
+
+This makes "nothing configured here" different from "configured, but empty". A client can use it to fall back to other settings, for example to the settings of the resource pool when a workflow node has none. The API itself never falls back.
+
+```csharp
+using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
+
+var node = workflow.NodeGraph.Nodes.First();
+
+// Use the settings of the resource pool when the node has none of its own.
+var settings = node.OrchestrationSettings.IsConfigured
+    ? node.OrchestrationSettings
+    : pool.OrchestrationSettings;
+
+// Store an empty configuration on the node, so it no longer falls back.
+node.OrchestrationSettings.IsConfigured = true;
+
+// Remove the settings of the node again.
+node.OrchestrationSettings.IsConfigured = false;
+
+workflow = api.Workflows.Update(workflow);
+```
+
+- Copying keeps whether settings are configured: `Duplicate`, `Job.FromWorkflow`, `Job.FromRecurringJob`, `RecurringJob.FromJob` and `CopyOrchestrationSettingsFrom`.
+- Saving also removes the stored settings of a node that left the node graph. A node that is kept as history of a running job keeps its settings.
+- When someone else changed those settings after you read them, the save is rejected with an `OrchestrationSettingsValueAlreadyChangedError` instead of removing that change. Read the object again and retry.
+- Continue with the object returned by `Update` after removing settings. An object that was saved before still refers to the removed settings, so configuring that object again and saving it does not store them reliably.
+
 ### Orchestration Events
 
 Orchestration events define scripts that are executed at specific points during the orchestration lifecycle:
@@ -351,6 +388,11 @@ OrchestrationInputValues values = details.GetDynamicInputValues();
   A link to a field the script no longer has is kept, and is only checked for a value.
 
 ## Orchestration State
+
+During Plan synchronization, an existing Confirmed scheduled event that is already due is preserved instead of being
+triggered immediately by Plan. If a new or deliberately rescheduled event falls inside Live's five-second scheduling window
+before the configuration can be saved, Plan hands it off for immediate execution after saving. An unchanged occurrence
+stays with the scheduler. Preserving an event does not itself detect or fail a missed orchestration.
 
 Orchestration events (`OrchestrationEventType.PrerollStart` / `PrerollStop` / `PostrollStart` / `PostrollStop`) are reported back onto the job as they execute, independently of the job's own lifecycle state (`JobState`). This lets custom automation confirm that a specific automation step actually ran, without having to infer it from timing alone:
 

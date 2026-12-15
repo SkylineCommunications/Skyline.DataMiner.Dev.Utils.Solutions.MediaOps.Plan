@@ -946,7 +946,7 @@
 			// Reusing JobSource field to store CategoryId to be backwards compatible with existing implementations.
 			updatedInstance.JobInfo.JobSource = JobTypeCategoryId;
 
-			updatedInstance.JobExecution.JobConfiguration = orchestrationSettingsHolder.Id;
+			updatedInstance.JobExecution.JobConfiguration = orchestrationSettingsHolder.ReferenceId;
 
 			updatedInstance.JobExecution.JobConfigurationStatus = EnumExtensions.TryMapEnum<ConfigurationState, SlcWorkflowIds.Enums.Jobconfigurationstatus>(ConfigurationState, out var storedConfigurationState)
 				? storedConfigurationState

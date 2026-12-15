@@ -28,6 +28,7 @@
 		private readonly ReferenceDefinitionCache referenceDefinitions;
 
 		private readonly HashSet<Guid> jobIdsWithCoreChanges = new HashSet<Guid>();
+		private JobState synchronizationPreviousState;
 
 		// The jobs this call moved to Running because their reservation was Ongoing, with their Running instance.
 		private readonly Dictionary<Guid, DomJob> domJobsMovedToRunningById = new Dictionary<Guid, DomJob>();
@@ -35,6 +36,8 @@
 		private readonly Dictionary<Guid, ResolvedReferenceCache> resolvedReferencesByJobId = new Dictionary<Guid, ResolvedReferenceCache>();
 
 		private readonly Dictionary<Guid, List<OrchestrationSettings>> orchestrationSettingsByJobId = new Dictionary<Guid, List<OrchestrationSettings>>();
+
+		private readonly OrchestrationSettingsReferences settingsReferences = new OrchestrationSettingsReferences();
 
 		private Dictionary<Guid, Resource> resourcesById = new Dictionary<Guid, Resource>();
 
@@ -150,6 +153,104 @@
 			result = new DomInstanceBulkOperationResult<DomJob>(handler.SuccessfulItems, handler.UnsuccessfulItems, handler.TraceDataPerItem);
 
 			return !result.HasFailures;
+		}
+
+		internal static bool TrySynchronizeState(MediaOpsPlanApi planApi, Job job, bool requireLock, out JobState previousState, out DomInstanceBulkOperationResult<DomJob> result)
+		{
+			var handler = new DomJobHandler(planApi);
+			handler.SynchronizeState(job, requireLock);
+			previousState = handler.synchronizationPreviousState;
+			result = new DomInstanceBulkOperationResult<DomJob>(handler.SuccessfulItems, handler.UnsuccessfulItems, handler.TraceDataPerItem);
+			return !result.HasFailures;
+		}
+
+		private void SynchronizeState(Job job, bool requireLock)
+		{
+			if (!requireLock && job.State != JobState.Confirmed && job.State != JobState.Running)
+			{
+				synchronizationPreviousState = job.State;
+				ReportSuccess(job.OriginalInstance);
+				return;
+			}
+
+			var lockResult = planApi.LockManager.LockAndExecute([job], SynchronizeStateLocked);
+			ReportError(lockResult);
+		}
+
+		private void SynchronizeStateLocked(ICollection<Job> jobs)
+		{
+			var job = jobs.Single();
+			var stored = planApi.DomHelpers.SlcWorkflowHelper.GetJobs([job.Id]).FirstOrDefault();
+			if (stored == null)
+			{
+				ReportError(job.Id, new JobNotFoundError { Id = job.Id, ErrorMessage = $"Job with ID '{job.Id}' no longer exists." });
+				return;
+			}
+
+			var state = stored.Status;
+			synchronizationPreviousState = EnumExtensions.MapEnum<Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum, JobState>(state);
+			var confirmed = Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Confirmed;
+			var running = Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Running;
+			var completed = Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Completed;
+			if (state != confirmed && state != running)
+			{
+				ReportSuccess(stored);
+				return;
+			}
+
+			var reservations = JobReservationLookup.GetReservationsByJobId(planApi, [job.Id]);
+			if (!reservations.TryGetValue(job.Id, out var matches) || matches.Count != 1)
+			{
+				ReportError(job.Id, new JobReservationNotFoundError
+				{
+					Id = job.Id,
+					ErrorMessage = $"Expected exactly one core reservation for job '{job.Id}', but found {(matches?.Count ?? 0)}.",
+				});
+				return;
+			}
+
+			var reservation = matches[0];
+			var now = DateTime.UtcNow;
+			if ((reservation.Status == Net.Messages.ReservationStatus.Confirmed && state != confirmed)
+				|| (reservation.Status != Net.Messages.ReservationStatus.Confirmed
+					&& reservation.Status != Net.Messages.ReservationStatus.Ongoing
+					&& reservation.Status != Net.Messages.ReservationStatus.Ended
+					&& reservation.Status != Net.Messages.ReservationStatus.Interrupted)
+				|| (reservation.Status == Net.Messages.ReservationStatus.Interrupted && state == running && reservation.TimeRange.Start > now))
+			{
+				ReportError(job.Id, new JobInvalidStateError
+				{
+					Id = job.Id,
+					ErrorMessage = $"Cannot reconcile job '{job.Id}' in state '{state}' with reservation state '{reservation.Status}'.",
+				});
+				return;
+			}
+
+			var ended = reservation.Status == Net.Messages.ReservationStatus.Ended
+				|| (reservation.Status == Net.Messages.ReservationStatus.Ongoing && reservation.TimeRange.Stop <= now + CoreJobHandler.ReservationEndTolerance)
+				|| (reservation.Status == Net.Messages.ReservationStatus.Interrupted && reservation.TimeRange.Stop <= now);
+			var started = ended || reservation.Status == Net.Messages.ReservationStatus.Ongoing
+				|| (reservation.Status == Net.Messages.ReservationStatus.Interrupted && reservation.TimeRange.Start <= now);
+
+			if (state == confirmed && started)
+			{
+				if (!TryTransitionDomJob(stored, Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.Transitions.Confirmed_To_Running, [running, completed], out stored, out var error))
+				{
+					ReportError(job.Id, new JobInvalidStateError { Id = job.Id, ErrorMessage = $"Failed to synchronize job to Running: {error}" });
+					return;
+				}
+			}
+
+			if (stored.Status == running && ended)
+			{
+				if (!TryTransitionDomJob(stored, Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.Transitions.Running_To_Completed, [completed], out stored, out var error))
+				{
+					ReportError(job.Id, new JobInvalidStateError { Id = job.Id, ErrorMessage = $"Failed to synchronize job to Completed: {error}" });
+					return;
+				}
+			}
+
+			ReportSuccess(stored);
 		}
 
 		internal static bool TryStop(MediaOpsPlanApi planApi, ICollection<Job> apiJobs, out DomInstanceBulkOperationResult<DomJob> result, JobStopOptions options = null)
@@ -371,6 +472,12 @@
 			var storedJobsById = ValidateStoredStateForUpdateAction(apiJobs.Except(toCreate).ToList());
 			var toUpdate = apiJobs.Except(toCreate).Where(IsValid).ToList();
 
+			// The change handling merges into the stored jobs, so the settings they reference are remembered first.
+			foreach (var storedJob in storedJobsById.Values)
+			{
+				settingsReferences.CaptureStored(storedJob.ID.Id, OrchestrationSettingsReferences.GetIds(storedJob));
+			}
+
 			var changeResults = GetJobsWithChanges(toUpdate, storedJobsById);
 
 			// A single wrapper per merged instance, shared by the timing re-validation and the error re-validation
@@ -379,6 +486,8 @@
 			var mergedDomJobsById = changeResults
 				.Where(IsValid)
 				.ToDictionary(x => x.Id, x => new DomJob(x.Instance));
+
+			ValidateNoLongerReferencedOrchestrationSettings(toUpdate, mergedDomJobsById);
 
 			// Re-validate the timing chain on the merged result while holding the lock. The pre-lock validation ran
 			// against this user's own snapshot, but a concurrent user may have changed a different timing field that
@@ -464,6 +573,8 @@
 
 			CreateOrUpdateDomJobs(domJobsToPersist);
 
+			RemoveUnreferencedOrchestrationSettings(domJobsToPersist);
+
 			// Register the category items only after the job DOM instances are persisted so the Categories app is not
 			// left with items pointing to jobs that failed to be created or updated.
 			CreateOrUpdateCategoryItems(apiJobs.Where(IsValid).ToList());
@@ -474,6 +585,36 @@
 				.Where(x => !linkOnlyJobIds.Contains(x.ID.Id))
 				.Select(x => new Job(planApi, x))
 				.ToList());
+		}
+
+		// Runs after the jobs are written, so settings are only removed once nothing references them anymore. A node that
+		// was removed from or swapped out of a running job is kept in its graph as history, so it keeps its settings.
+		private void RemoveUnreferencedOrchestrationSettings(ICollection<DomJob> savedDomJobs)
+		{
+			var idsToRemove = savedDomJobs
+				.Where(x => SuccessfulIds.Contains(x.ID.Id))
+				.SelectMany(x => settingsReferences.GetNoLongerReferenced(x.ID.Id, OrchestrationSettingsReferences.GetIds(x)))
+				.Concat(settingsReferences.GetCreatedForOwnersNotSaved(SuccessfulIds.Contains))
+				.ToList();
+
+			DomWorkflowOrchestrationSettingsHandler.RemoveUnreferenced(planApi, idsToRemove);
+		}
+
+		// Checked on the merged jobs before anything is written, because the removal that follows the save would
+		// otherwise silently discard a change someone else saved to those settings after this caller read them.
+		private void ValidateNoLongerReferencedOrchestrationSettings(ICollection<Job> apiJobs, IReadOnlyDictionary<Guid, DomJob> mergedDomJobsById)
+		{
+			var jobsById = apiJobs.ToDictionary(x => x.Id);
+
+			var changed = settingsReferences.GetNoLongerReferencedAndChangedSinceRead(
+				mergedDomJobsById.Select(x => (x.Key, OrchestrationSettingsReferences.GetIds(x.Value))),
+				(jobId, settingsId) => jobsById[jobId].GetReadOrchestrationSettings(settingsId),
+				ids => planApi.DomHelpers.SlcWorkflowHelper.GetConfigurations(ids));
+
+			foreach (var (jobId, settingsId) in changed)
+			{
+				ReportError(jobId, OrchestrationSettingsReferences.CreateChangedSinceReadError(settingsId));
+			}
 		}
 
 		private void ClearResolvedValidationErrors(ICollection<Job> jobs)
@@ -636,6 +777,12 @@
 			// Each job's settings form one unit, so a job never ends up with only part of its settings saved.
 			DomWorkflowOrchestrationSettingsHandler.TryPersist(planApi, units, out var domResult);
 
+			// Settings created here are removed again when their job is not saved, so they are not left behind unused.
+			foreach (var settings in units.SelectMany(x => x).Where(x => x.IsNew && domResult.SuccessfulIds.Contains(x.Id)))
+			{
+				settingsReferences.CaptureCreated(jobIdByOrchestrationSettingsId[settings.Id], settings.Id);
+			}
+
 			return ReportOrchestrationSettingsErrors(domResult, jobIdByOrchestrationSettingsId);
 		}
 
@@ -682,16 +829,14 @@
 			List<OrchestrationSettings> orchestrationSettings,
 			Dictionary<Guid, (ReferenceResolver Resolver, string OwningNodeId, bool ReportErrors)> referenceTargets)
 		{
-			jobIdByOrchestrationSettingsId[job.OrchestrationSettings.Id] = job.Id;
-			orchestrationSettings.Add(job.OrchestrationSettings);
+			// Settings that are not configured are not stored; the job or node is saved without a reference to them.
+			var configuredSettings = EnumerateOrchestrationSettings(job).Where(x => x.Settings.IsConfigured).ToList();
+			var jobOrchestrationSettings = configuredSettings.Select(x => x.Settings).ToList();
 
-			var jobOrchestrationSettings = new List<OrchestrationSettings> { job.OrchestrationSettings };
-
-			foreach (var node in job.NodeGraph.Nodes)
+			foreach (var settings in jobOrchestrationSettings)
 			{
-				jobIdByOrchestrationSettingsId[node.OrchestrationSettings.Id] = job.Id;
-				orchestrationSettings.Add(node.OrchestrationSettings);
-				jobOrchestrationSettings.Add(node.OrchestrationSettings);
+				jobIdByOrchestrationSettingsId[settings.Id] = job.Id;
+				orchestrationSettings.Add(settings);
 			}
 
 			orchestrationSettingsByJobId[job.Id] = jobOrchestrationSettings;
@@ -704,11 +849,9 @@
 			}
 
 			var resolver = new JobReferenceResolver(planApi, job, referenceDefinitions);
-			referenceTargets[job.OrchestrationSettings.Id] = (resolver, null, true);
-
-			foreach (var node in job.NodeGraph.Nodes)
+			foreach (var (settings, owningNodeId) in configuredSettings)
 			{
-				referenceTargets[node.OrchestrationSettings.Id] = (resolver, node.Id, true);
+				referenceTargets[settings.Id] = (resolver, owningNodeId, true);
 			}
 
 			return jobOrchestrationSettings;
@@ -4606,11 +4749,17 @@
 		}
 
 		// The orchestration settings are rewritten on every save, so the DOM diff cannot say whether they really
-		// changed. Their own change tracking is used instead. Settings that were never persisted always count as
-		// changed, because HasChanges reports false for a new object.
+		// changed. Their own change tracking is used instead. Configured settings that were never persisted always count
+		// as changed, because HasChanges reports false for a new object. Settings that are not configured and were never
+		// persisted hold nothing and are not stored, so they count as unchanged.
 		private static bool IsOrchestrationUnchanged(OrchestrationSettings settings)
 		{
-			return settings != null && !settings.IsNew && !settings.HasChanges;
+			if (settings == null)
+			{
+				return false;
+			}
+
+			return settings.IsNew ? !settings.IsConfigured : !settings.HasChanges;
 		}
 
 		// The core reservation only mirrors the job's name, timings and nodes. A change is reservation-impacting when

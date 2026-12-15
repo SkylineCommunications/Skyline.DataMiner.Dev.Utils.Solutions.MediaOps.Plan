@@ -167,6 +167,11 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			};
 
 			job.NodeGraph.Add(new JobResourcePoolNode(pool));
+
+			// Settings are only stored once they are configured.
+			job.OrchestrationSettings.IsConfigured = true;
+			job.NodeGraph.Nodes.Single().OrchestrationSettings.IsConfigured = true;
+
 			job = objectCreator.CreateJob(job);
 			Assert.AreEqual(JobState.Draft, job.State, "Expected the job to be in the Draft state.");
 
