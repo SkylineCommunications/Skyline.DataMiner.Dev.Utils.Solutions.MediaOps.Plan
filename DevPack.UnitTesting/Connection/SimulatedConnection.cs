@@ -48,13 +48,24 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Connection
 
 			foreach (var subscription in _subscriptions.Values)
 			{
-				if (!subscription.Filters.Any(f => f.ToTypeObject() == eventMessage.GetType()))
+				if (!subscription.Filters.Any(f => MatchesEvent(f, eventMessage)))
 				{
 					continue;
 				}
 
 				InvokeOnNewMessageEvent(subscription.SetId, eventMessage);
 			}
+		}
+
+		private static bool MatchesEvent(SubscriptionFilter filter, EventMessage eventMessage)
+		{
+			if (filter.ToTypeObject() != eventMessage.GetType())
+			{
+				return false;
+			}
+
+			return filter is not SubscriptionFilterParameter parameter || eventMessage is not ParameterChangeEventMessage change
+				|| (parameter.DmaID == change.DataMinerID && parameter.ElementID == change.ElementID && parameter.ParameterID == change.ParameterID);
 		}
 
 		private void NotifyDomInstancesChanged(DomInstancesChangedEventMessage e)

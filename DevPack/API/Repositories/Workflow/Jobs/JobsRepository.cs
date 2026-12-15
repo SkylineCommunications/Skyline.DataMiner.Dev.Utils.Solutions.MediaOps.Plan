@@ -14,7 +14,7 @@
 	using SLDataGateway.API.Querying;
 	using SLDataGateway.API.Types.Querying;
 
-	internal class JobsRepository : Repository, IJobsRepository
+	internal class JobsRepository : Repository, IJobsRepository, IJobStateReconciler, IJobStateReconciliationReporter
 	{
 		private readonly JobFilterTranslator filterTranslator;
 		private readonly DomPartialReader<Job> partialReader;
@@ -30,6 +30,40 @@
 		public IReadOnlyCollection<JobValidationResult> Validate(IEnumerable<Job> jobs)
 		{
 			return new JobValidator(PlanApi).Validate(jobs);
+		}
+
+		public Job SynchronizeState(Guid jobId)
+		{
+			return SynchronizeStateCore(jobId, false).Job;
+		}
+
+		public JobStateSynchronizationResult SynchronizeStateWithResult(Guid jobId)
+		{
+			return SynchronizeStateCore(jobId, true);
+		}
+
+		private JobStateSynchronizationResult SynchronizeStateCore(Guid jobId, bool requireLock)
+		{
+			if (jobId == Guid.Empty)
+			{
+				throw new ArgumentException("The job ID cannot be empty.", nameof(jobId));
+			}
+
+			var job = Read(jobId);
+			if (job == null)
+			{
+				throw new MediaOpsException(new MediaOpsTraceData
+				{
+					ErrorData = [new JobNotFoundError { Id = jobId, ErrorMessage = $"Job with ID '{jobId}' no longer exists." }],
+				});
+			}
+
+			if (!DomJobHandler.TrySynchronizeState(PlanApi, job, requireLock, out var previousState, out var result))
+			{
+				result.ThrowSingleException(jobId);
+			}
+
+			return new JobStateSynchronizationResult(previousState, new Job(PlanApi, result.SuccessfulItems.Single()));
 		}
 
 		public Job SaveAsTentative(Job job)

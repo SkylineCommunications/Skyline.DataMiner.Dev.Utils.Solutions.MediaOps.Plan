@@ -128,6 +128,20 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		}
 
 		[TestMethod]
+		public void SynchronizeState_EndedReservationWithoutLive_CompletesConfirmedJob()
+		{
+			var (api, resourceManagerHelper) = CreateContext();
+			var job = CreateConfirmedJob(api);
+			SetReservationStatus(resourceManagerHelper, job.Id, ReservationStatus.Ended);
+
+			var result = api.Jobs.SynchronizeState(job.Id);
+
+			Assert.AreEqual(JobState.Completed, result.State);
+			Assert.AreEqual(ReservationStatus.Ended, GetReservation(resourceManagerHelper, job.Id).Status);
+			Assert.AreEqual(JobState.Completed, api.Jobs.Read(job.Id).State);
+		}
+
+		[TestMethod]
 		public void TransitionToCompleted_JobNotRunning_ThrowsInvalidStateError()
 		{
 			var (api, _) = CreateContext();
