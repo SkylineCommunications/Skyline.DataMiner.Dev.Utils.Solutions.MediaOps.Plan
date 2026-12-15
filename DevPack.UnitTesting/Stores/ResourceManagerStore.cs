@@ -29,6 +29,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 	/// </remarks>
 	internal sealed class ResourceManagerStore
 	{
+		private readonly object _sync = new object();
 		private readonly ConcurrentDictionary<Guid, Resource> _resources = new ConcurrentDictionary<Guid, Resource>();
 		private readonly ConcurrentDictionary<Guid, ResourcePool> _resourcePools = new ConcurrentDictionary<Guid, ResourcePool>();
 		private readonly ConcurrentDictionary<Guid, ReservationInstance> _reservationInstances = new ConcurrentDictionary<Guid, ReservationInstance>();
@@ -45,6 +46,16 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Stores
 		public bool StartConfirmedReservationsImmediately { get; set; }
 
 		public bool TryHandleMessage(DMSMessage message, out DMSMessage response)
+		{
+			// A real DataMiner Agent handles these messages one at a time. Tests share one simulated agent and run in
+			// parallel, and the conflict checks enumerate stored reservations that a forced quarantine changes in place.
+			lock (_sync)
+			{
+				return TryHandleMessageLocked(message, out response);
+			}
+		}
+
+		private bool TryHandleMessageLocked(DMSMessage message, out DMSMessage response)
 		{
 			switch (message)
 			{
