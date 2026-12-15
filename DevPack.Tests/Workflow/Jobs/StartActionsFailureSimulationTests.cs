@@ -25,7 +25,7 @@
 	public sealed class StartActionsFailureSimulationTests
 	{
 		private const string ProtocolName = "Start Failure Protocol";
-		private const string ExpectedScript = "Script:MediaOps_SRM_Scheduling Actions";
+		private const string ExpectedScript = "Script:MediaOps_SRM_Scheduling Actions|||||NoConfirmation,NoSetCheck,Asynchronous";
 
 		[TestMethod]
 		public void SaveAsTentative_Reservation_HasStartActionsFailureEvent()

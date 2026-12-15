@@ -29,6 +29,8 @@
 		// failure event, so a job whose reservation can't start reports the failure instead of staying Confirmed.
 		internal const string ReservationActionsScriptName = "MediaOps_SRM_Scheduling Actions";
 
+		private const string ReservationActionsScriptOptions = "NoConfirmation,NoSetCheck,Asynchronous";
+
 		// Allows the reservation end event to fire slightly before the reservation stop time (or a small clock
 		// difference between the script host and SRM) while the reservation is still reported as Ongoing.
 		internal static readonly TimeSpan ReservationEndTolerance = TimeSpan.FromSeconds(1);
@@ -157,7 +159,7 @@
 
 		private static string ComposeReservationActionScriptConfig(Guid reservationId, string action)
 		{
-			return $"Script:{ReservationActionsScriptName}||Reservation ID={reservationId};Action={action}|||NoConfirmation,NoSetCheck,Asynchronous";
+			return $"Script:{ReservationActionsScriptName}||Reservation ID={reservationId};Action={action}|||{ReservationActionsScriptOptions}";
 		}
 
 		// Errors translated from core reservation errors are only aware of the reservation, not of the job it belongs to.
@@ -917,7 +919,9 @@
 
 		private static bool SyncStartActionsFailureEvent(CoreReservation reservation)
 		{
-			var expectedScript = $"Script:{ReservationActionsScriptName}";
+			// Script:<name>|<dummies>|<parameters>|<memory>|<info>|<options>; the entry point gets its input from SRM, so
+			// only the options are set.
+			var expectedScript = $"Script:{ReservationActionsScriptName}|||||{ReservationActionsScriptOptions}";
 			var current = reservation.OnStartActionsFailureEvent;
 
 			if (current != null
