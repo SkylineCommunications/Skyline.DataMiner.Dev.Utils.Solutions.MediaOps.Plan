@@ -151,6 +151,19 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			return instance == null ? null : Create(instance, Parameters);
 		}
 
+		/// <summary>
+		/// Returns the stored configuration with the specified ID as it was read, without reading anything.
+		/// </summary>
+		/// <param name="id">The ID of the stored configuration.</param>
+		/// <returns>The configuration as it was read, or <see langword="null"/> when it was not read.</returns>
+		internal TInstance GetRead(Guid id)
+		{
+			lock (sync)
+			{
+				return instancesById != null && instancesById.TryGetValue(id, out var instance) ? instance : null;
+			}
+		}
+
 		private protected abstract IEnumerable<TInstance> Read(ICollection<Guid> idsToRead);
 
 		private protected abstract Guid GetId(TInstance instance);

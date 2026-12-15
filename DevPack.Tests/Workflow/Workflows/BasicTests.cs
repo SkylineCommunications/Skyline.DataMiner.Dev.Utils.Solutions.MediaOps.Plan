@@ -378,6 +378,11 @@
 			};
 
 			workflow.NodeGraph.Add(new WorkflowResourcePoolNode(pool));
+
+			// Settings are only stored once they are configured.
+			workflow.OrchestrationSettings.IsConfigured = true;
+			workflow.NodeGraph.Nodes.Single().OrchestrationSettings.IsConfigured = true;
+
 			workflow = objectCreator.CreateWorkflow(workflow);
 
 			var orchestrationSettingsIds = new[] { workflow.OrchestrationSettings.Id }

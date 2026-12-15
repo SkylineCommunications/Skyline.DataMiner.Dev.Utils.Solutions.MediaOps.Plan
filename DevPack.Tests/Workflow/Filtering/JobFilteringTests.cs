@@ -152,6 +152,40 @@ namespace RT_MediaOps.Plan.Workflow.Filtering
 		}
 
 		[TestMethod]
+		public void ReadJobsWithNegatedOrchestrationSettingsFilter()
+		{
+			var withoutSettings = CreateJobWithSettings("WithoutSettings", _ => { });
+			var withEmptySettings = CreateJobWithSettings("WithEmptySettings", x => x.IsConfigured = true);
+			var withValues = CreateJobWithSettings("WithValues", x => x
+				.AddCapability(new CapabilitySetting(Setup.Capability!) { Value = "Belgium" })
+				.AddCapacity(new NumberCapacitySetting(Setup.Capacity!) { Value = 20 })
+				.AddConfiguration(new TextConfigurationSetting(Setup.Configuration!) { Value = "First" }));
+			var withOtherCapabilityOnly = CreateJobWithSettings("WithOtherCapabilityOnly", x => x
+				.AddCapability(new CapabilitySetting(Setup.MandatoryCapability!) { Value = "USA" }));
+
+			var jobs = new ORFilterElement<Job>(new[] { withoutSettings, withEmptySettings, withValues, withOtherCapabilityOnly }.Select(x => JobExposers.Id.Equal(x.Id)).ToArray());
+
+			// A negated filter is only evaluated on stored settings that hold parameter values. A job without settings and a
+			// job with an empty configuration are therefore both left out. Capabilities, capacities and configurations are
+			// stored in the same section, so a job with only a capability is still evaluated for a capacity filter.
+			var testCases = new[]
+			{
+				new Tuple<Job[], FilterElement<Job>>([withOtherCapabilityOnly], jobs.AND(JobExposers.Capabilities.CapabilityId.NotEqual(Setup.Capability!.Id))),
+				new Tuple<Job[], FilterElement<Job>>([withValues, withOtherCapabilityOnly], jobs.AND(JobExposers.Capabilities.CapabilityId.NotEqual(Guid.NewGuid()))),
+				new Tuple<Job[], FilterElement<Job>>([withValues, withOtherCapabilityOnly], jobs.AND(JobExposers.Capacities.CapacityId.NotEqual(Guid.NewGuid()))),
+				new Tuple<Job[], FilterElement<Job>>([withValues, withOtherCapabilityOnly], jobs.AND(JobExposers.Configurations.ConfigurationId.NotEqual(Guid.NewGuid()))),
+			};
+
+			foreach (var (expectedObjects, filter) in testCases)
+			{
+				var expected = expectedObjects.Select(x => x.Name).OrderBy(x => x).ToList();
+				var actual = TestContext.Api.Jobs.Read(filter).Select(x => x.Name).OrderBy(x => x).ToList();
+
+				Assert.IsTrue(expected.SequenceEqual(actual), $"{filter}{Environment.NewLine}Expected: {String.Join(", ", expected)}{Environment.NewLine}Actual: {String.Join(", ", actual)}");
+			}
+		}
+
+		[TestMethod]
 		public void ReadJobsWithUnsupportedHasErrorComparerThrowsException()
 		{
 			var filter = JobFilter.AND(JobExposers.HasError.GreaterThan(false));
@@ -206,6 +240,22 @@ namespace RT_MediaOps.Plan.Workflow.Filtering
 					Assert.IsTrue(page.Count() <= 2, filter.ToString());
 				}
 			}
+		}
+
+		private static Job CreateJobWithSettings(string name, Action<OrchestrationSettings> configure)
+		{
+			var job = new Job
+			{
+				Name = $"Job_{name}_{Setup.Prefix}",
+				Start = Setup.BaseTime.AddHours(7),
+				End = Setup.BaseTime.AddHours(8),
+				PreRollStart = Setup.BaseTime.AddHours(7),
+				PostRollEnd = Setup.BaseTime.AddHours(8),
+			};
+
+			configure(job.OrchestrationSettings);
+
+			return objectCreator!.CreateJob(job);
 		}
 	}
 }

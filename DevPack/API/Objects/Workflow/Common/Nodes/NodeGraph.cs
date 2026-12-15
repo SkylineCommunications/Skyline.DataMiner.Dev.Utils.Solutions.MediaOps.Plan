@@ -183,6 +183,11 @@
 		/// <remarks>
 		/// Only newly created nodes can be added. A node that was loaded from storage already belongs to the object it
 		/// was read from, so adding it to a graph would silently take over that node instead of creating a new one.
+		/// <para>
+		/// Add a node to one graph only. Adding the same node object to the graphs of different objects is not supported:
+		/// those objects would share the orchestration settings of the node, so changing or removing them through one
+		/// object also changes or removes them for the other.
+		/// </para>
 		/// </remarks>
 		/// <param name="node">The node to add.</param>
 		/// <returns>The current <see cref="NodeGraph{TNode}"/> instance for method chaining.</returns>
