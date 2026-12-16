@@ -197,6 +197,15 @@
 
 		private bool SetErrorLocked(Job apiJob, JobError error)
 		{
+			return WriteStoredJobLocked(apiJob.Id, storedJob => ApplyErrorSection(storedJob, error));
+		}
+
+		// Re-reads the stored job under the lock, lets applyChanges change it and writes it, so only what applyChanges
+		// changed is written on the latest stored job. applyChanges is called again on the re-read job after a retry, so it
+		// must derive its changes from the job it gets only, and returns false when nothing changed (nothing is written).
+		// Returns whether the job was written.
+		private bool WriteStoredJobLocked(Guid jobId, Func<DomJob, bool> applyChanges)
+		{
 			// A status transition can only land between the re-read and the write when it doesn't wait for the job lock, so
 			// a few quick attempts are enough and keep the lock short.
 			const int maxAttempts = 3;
@@ -204,36 +213,17 @@
 
 			for (int attempt = 1; ; attempt++)
 			{
-				// Re-read under the lock so only the error section is changed on the latest stored job.
-				var storedJob = planApi.DomHelpers.SlcWorkflowHelper.GetJobs([apiJob.Id]).FirstOrDefault();
+				var storedJob = planApi.DomHelpers.SlcWorkflowHelper.GetJobs([jobId]).FirstOrDefault();
 				if (storedJob == null)
 				{
-					ReportError(apiJob.Id, new JobNotFoundError { ErrorMessage = $"Job with ID '{apiJob.Id}' no longer exists.", Id = apiJob.Id });
+					ReportError(jobId, new JobNotFoundError { ErrorMessage = $"Job with ID '{jobId}' no longer exists.", Id = jobId });
 					return false;
 				}
 
-				var existingSections = storedJob.Errors.Where(x => x.ErrorCode == error.Code).ToList();
-				if (existingSections.Count == 1 && existingSections[0].ErrorMessage == error.Message)
+				if (!applyChanges(storedJob))
 				{
 					ReportSuccess(storedJob);
 					return false;
-				}
-
-				if (existingSections.Count == 0)
-				{
-					storedJob.Errors.Add(new Storage.DOM.SlcWorkflow.ErrorsSection
-					{
-						ErrorCode = error.Code,
-						ErrorMessage = error.Message,
-					});
-				}
-				else
-				{
-					existingSections[0].ErrorMessage = error.Message;
-					foreach (var duplicate in existingSections.Skip(1))
-					{
-						storedJob.Errors.Remove(duplicate);
-					}
 				}
 
 				planApi.DomHelpers.SlcWorkflowHelper.DomHelper.DomInstances.TryCreateOrUpdateInBatches([storedJob.ToInstance()], out var domResult);
@@ -263,6 +253,36 @@
 			}
 		}
 
+		// Adds or updates the error section of the error's code (removing duplicate sections of that code) and returns
+		// whether the job changed.
+		private static bool ApplyErrorSection(DomJob storedJob, JobError error)
+		{
+			var existingSections = storedJob.Errors.Where(x => x.ErrorCode == error.Code).ToList();
+			if (existingSections.Count == 1 && existingSections[0].ErrorMessage == error.Message)
+			{
+				return false;
+			}
+
+			if (existingSections.Count == 0)
+			{
+				storedJob.Errors.Add(new Storage.DOM.SlcWorkflow.ErrorsSection
+				{
+					ErrorCode = error.Code,
+					ErrorMessage = error.Message,
+				});
+			}
+			else
+			{
+				existingSections[0].ErrorMessage = error.Message;
+				foreach (var duplicate in existingSections.Skip(1))
+				{
+					storedJob.Errors.Remove(duplicate);
+				}
+			}
+
+			return true;
+		}
+
 		// Bypasses update validation, reservation and Live sync, like TrySetError, so only the start actions failure error and
 		// the error state of the resource nodes are written.
 		internal static bool TryReportStartActionsFailure(MediaOpsPlanApi planApi, Guid jobId, ICollection<StartActionsFailure> failures, out DomInstanceBulkOperationResult<DomJob> result)
@@ -288,77 +308,55 @@
 			}
 
 			// The job is only needed for its lock, so it isn't read here; the stored job is read under the lock.
-			var lockResult = planApi.LockManager.LockAndExecute([new Job(jobId)], jobs => ReportStartActionsFailureLocked(jobs.Single().Id, failures));
+			var lockResult = planApi.LockManager.LockAndExecute([new Job(jobId)], jobs => WriteStoredJobLocked(jobs.Single().Id, storedJob => ApplyStartActionsFailure(storedJob, failures)));
 			ReportError(lockResult);
 		}
 
-		private void ReportStartActionsFailureLocked(Guid jobId, ICollection<StartActionsFailure> failures)
+		// The failures are mapped onto the resource nodes and ActionRequired is recalculated on a Job built from the stored
+		// job, after which only the start actions failure error, the node error states and the action needed flag are copied
+		// onto the stored job, like SetError only writes the error section.
+		private bool ApplyStartActionsFailure(DomJob storedJob, ICollection<StartActionsFailure> failures)
 		{
-			// Same short retry as SetErrorLocked: only a status transition that doesn't wait for the job lock can land
-			// between the re-read and the write.
-			const int maxAttempts = 3;
-			const int retryDelayMs = 100;
-
-			for (int attempt = 1; ; attempt++)
+			// SRM runs the failure script asynchronously, so the job can already have been started, stopped or canceled
+			// by the time it arrives; the failed start no longer applies then.
+			if (storedJob.Status != Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Confirmed)
 			{
-				var storedJob = planApi.DomHelpers.SlcWorkflowHelper.GetJobs([jobId]).FirstOrDefault();
-				if (storedJob == null)
+				planApi.Logger.Information(this, $"Ignored the start actions failure of job {storedJob.ID.Id}, because the job is {storedJob.Status} instead of Confirmed.");
+				return false;
+			}
+
+			var job = new Job(planApi, storedJob);
+			StartActionsFailureReport.Apply(planApi, job, failures);
+			job.ActionRequired = RequiresAction(new ConfigurationStateCalculator(planApi, planApi.LiveApi, [job]), job);
+
+			var changed = ApplyErrorSection(storedJob, job.Errors.Single(x => x.Code == StartActionsFailedJobValidationError.ErrorCode));
+
+			var hasErrorByNodeId = job.NodeGraph.Nodes.OfType<JobResourceNode>()
+				.Where(node => node.Id != null)
+				.GroupBy(node => node.Id)
+				.ToDictionary(group => group.Key, group => group.First().HasError);
+			foreach (var section in storedJob.Nodes)
+			{
+				if (section.NodeID == null || !hasErrorByNodeId.TryGetValue(section.NodeID, out var hasError))
 				{
-					ReportError(jobId, new JobNotFoundError { ErrorMessage = $"Job with ID '{jobId}' no longer exists.", Id = jobId });
-					return;
-				}
-
-				// SRM runs the failure script asynchronously, so the job can already have been started, stopped or canceled
-				// by the time it arrives; the failed start no longer applies then.
-				if (storedJob.Status != Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Confirmed)
-				{
-					planApi.Logger.Information(this, $"Ignored the start actions failure of job {jobId}, because the job is {storedJob.Status} instead of Confirmed.");
-					ReportSuccess(storedJob);
-					return;
-				}
-
-				var job = new Job(planApi, storedJob);
-				StartActionsFailureReport.Apply(planApi, job, failures);
-				job.ActionRequired = RequiresAction(new ConfigurationStateCalculator(planApi, planApi.LiveApi, [job]), job);
-
-				var changedInstances = GetJobsWithChanges([job], new Dictionary<Guid, DomJob> { [jobId] = storedJob })
-					.Where(IsValid)
-					.Select(x => x.Instance)
-					.ToList();
-				if (changedInstances.Count == 0)
-				{
-					if (IsValid(job))
-					{
-						ReportSuccess(storedJob);
-					}
-
-					return;
-				}
-
-				planApi.DomHelpers.SlcWorkflowHelper.DomHelper.DomInstances.TryCreateOrUpdateInBatches(changedInstances, out var domResult);
-
-				if (attempt < maxAttempts && HasOnlyStatusChangeFailures(domResult))
-				{
-					System.Threading.Thread.Sleep(retryDelayMs);
 					continue;
 				}
 
-				foreach (var id in domResult.UnsuccessfulIds)
+				var expected = JobResourceNode.ToResourceSelectState(hasError);
+				if (section.ResourceSelectState != expected)
 				{
-					ReportError(id.Id);
-
-					if (domResult.TraceDataPerItem.TryGetValue(id, out var traceData))
-					{
-						var mediaOpsTraceData = new MediaOpsTraceData();
-						mediaOpsTraceData.Add(new MediaOpsErrorData() { ErrorMessage = traceData.ToString() });
-
-						PassTraceData(id.Id, mediaOpsTraceData);
-					}
+					section.ResourceSelectState = expected;
+					changed = true;
 				}
-
-				ReportSuccess(domResult.SuccessfulItems.Select(x => new DomJob(x)).ToArray());
-				return;
 			}
+
+			if (storedJob.JobInfo.ActionNeeded != job.ActionRequired)
+			{
+				storedJob.JobInfo.ActionNeeded = job.ActionRequired;
+				changed = true;
+			}
+
+			return changed;
 		}
 
 		// A job that starts after all no longer has a failed start. The job is revalidated like an update, so the node errors
