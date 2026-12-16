@@ -41,6 +41,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		private readonly ConcurrentBag<SimulatedConnection> _connections = new ConcurrentBag<SimulatedConnection>();
 		private readonly ConcurrentBag<InstalledAppInfo> _appPackages = new ConcurrentBag<InstalledAppInfo>();
 		private readonly ConcurrentBag<SimulatedElement> _elements = new ConcurrentBag<SimulatedElement>();
+		private readonly ConcurrentBag<SimulatedLockManager> _lockManagers = new ConcurrentBag<SimulatedLockManager>();
 		private readonly ConcurrentDictionary<DomDefinitionId, DomDefinition> _domDefinitions = new ConcurrentDictionary<DomDefinitionId, DomDefinition>();
 		private readonly ConcurrentDictionary<DomBehaviorDefinitionId, DomBehaviorDefinition> _domBehaviorDefinitions = new ConcurrentDictionary<DomBehaviorDefinitionId, DomBehaviorDefinition>();
 
@@ -181,6 +182,35 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		{
 			var element = new SimulatedElement(dmaId, elementId, name, protocolName, protocolVersion);
 			_elements.Add(element);
+
+			return element;
+		}
+
+		/// <summary>
+		/// Registers a simulated Skyline Lock Manager element. It answers the InterApp lock and unlock requests of the
+		/// Skyline Lock Manager connector API with the lock semantics of the connector, so that code which coordinates
+		/// through a Lock Manager element can run against this simulated system.
+		/// </summary>
+		/// <param name="name">The element name.</param>
+		/// <param name="dmaId">The DataMiner Agent ID hosting the element.</param>
+		/// <param name="elementId">The element ID. When omitted, an ID that no other element of the agent uses is chosen.</param>
+		/// <returns>The created simulated element.</returns>
+		/// <exception cref="ArgumentException">An element with the given DataMiner Agent and element ID already exists.</exception>
+		public SimulatedElement AddLockManagerElement(string name, int dmaId = 1, int? elementId = null)
+		{
+			if (String.IsNullOrWhiteSpace(name))
+			{
+				throw new ArgumentException($"'{nameof(name)}' cannot be null or whitespace.", nameof(name));
+			}
+
+			var id = elementId ?? GetNextFreeElementId(dmaId);
+			if (_elements.Any(x => x.DmaId == dmaId && x.ElementId == id))
+			{
+				throw new ArgumentException($"An element with ID {dmaId}/{id} already exists.", nameof(elementId));
+			}
+
+			var element = AddElement(name, dmaId, id, SimulatedLockManager.ProtocolName);
+			_lockManagers.Add(new SimulatedLockManager(this, element));
 
 			return element;
 		}
@@ -453,6 +483,10 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 
 				case SetSchedulerInfoMessage msg:
 					responses = HandleMessage(msg);
+					return true;
+
+				case SetParameterMessage msg when TryHandleLockManagerMessage(msg):
+					responses = Array.Empty<DMSMessage>();
 					return true;
 
 				case SetParameterMessage _:
@@ -753,11 +787,29 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		private IEnumerable<DMSMessage> HandleMessage(AddElementMessage msg)
 		{
 			var dmaId = msg.DataMinerID > 0 ? msg.DataMinerID : 1;
-			var elementId = Interlocked.Increment(ref _nextElementId);
+			var elementId = GetNextFreeElementId(dmaId);
 
 			_elements.Add(new SimulatedElement(dmaId, elementId, msg.ElementName, msg.ProtocolName, msg.ProtocolVersion));
 
 			yield return new AddElementResponseMessage(elementId);
+		}
+
+		private int GetNextFreeElementId(int dmaId)
+		{
+			int elementId;
+
+			do
+			{
+				elementId = Interlocked.Increment(ref _nextElementId);
+			}
+			while (_elements.Any(x => x.DmaId == dmaId && x.ElementId == elementId));
+
+			return elementId;
+		}
+
+		private bool TryHandleLockManagerMessage(SetParameterMessage message)
+		{
+			return _lockManagers.Any(x => x.TryHandle(message));
 		}
 
 		private IEnumerable<DMSMessage> HandleMessage(GetProtocolMessage msg)

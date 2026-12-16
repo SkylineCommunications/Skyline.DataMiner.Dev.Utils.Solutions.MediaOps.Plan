@@ -29,6 +29,11 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		public const string LockManagerElementName = "MOP Lock Manager";
 
 		/// <summary>
+		/// The name of the lock manager element the MediaOps Live solution communicates with.
+		/// </summary>
+		public const string MediaOpsLiveLockManagerElementName = "MOL Lock Manager";
+
+		/// <summary>
 		/// The catalog item ID the MediaOps Live solution is registered with in the SDM registrar.
 		/// </summary>
 		public const string MediaOpsLiveSolutionId = "213031b9-af0b-488c-be20-934912b967c0";
@@ -74,6 +79,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 
 		private static void InstallMediaOpsLive(SimulatedDms dms)
 		{
+			dms.AddLockManagerElement(MediaOpsLiveLockManagerElementName);
 			var connection = dms.CreateConnection();
 			var version = MediaOpsLiveApi.GetVersion();
 
