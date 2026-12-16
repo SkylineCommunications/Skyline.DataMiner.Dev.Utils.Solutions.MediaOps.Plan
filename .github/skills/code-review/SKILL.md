@@ -35,6 +35,16 @@ Load additional references according to the changed execution path:
 
 Review local implementation and tests at the PR base/head. For current cross-repository comparisons, choose the main or RC column in the [ownership map](references/solution-map.md#ownership-across-repositories). Follow only the domains reached by the change. When assessing an installed or published version, resolve that version separately for each dependency and consumer.
 
+## Skill-reference freshness
+
+This skill and its `references/` documents are maintained guidance, not evidence. On every review:
+
+1. Check every reference linked from `SKILL.md` and every reference document: confirm relative paths, URLs and anchors resolve at the PR head. For paths changed by the PR, compare base and head to establish whether the PR caused the drift.
+2. Review every file under `references/`, not only the domain pages selected for the review. Validate repository paths, ownership and branch rules, API/dependency claims, test/CI commands and external source pointers against their current authoritative sources. Do not use a reference document to verify its own claims.
+3. If the PR makes guidance stale, report the smallest necessary documentation update as a finding. For pre-existing drift, add a concise `Skill-reference maintenance` note outside the PR findings; do not attribute it to the PR. If access prevents validation, mark that freshness scope blocked and the review incomplete.
+
+On follow-up reviews, recheck references affected by the new delta and any previously blocked checks. Do not repeat unchanged findings or maintenance notes.
+
 ## First-review completion gate
 
 Review the full base-to-head semantic diff, including removals, callers, public interfaces/defaults, configuration, serialized contracts, persisted mappings, package contents and dependency versions. Formatting, behavior-preserving moves and unchanged pre-existing behavior are context; do not report historical defects or coverage debt. A new caller exposing an old limitation is reviewable through that new use and its consequence.
@@ -55,7 +65,7 @@ Publish all substantiated findings together only after this gate. No sampling, e
 
 ## Concise, actionable findings
 
-Report only concrete defects introduced by the reviewed changes or specific testing-gate violations:
+Report only concrete defects introduced by the reviewed changes, specific testing-gate violations, or skill references made stale by the PR:
 
 - **Defect:** identify the responsible semantic change, realistic trigger, incorrect observable outcome and consequence, and why existing guards do not prevent it.
 - **Coverage gap:** identify the changed rule or fixed bug, missing case/assertion or execution wiring, and smallest suitable test location. Untested nontrivial/business behavior violates the testing gate without needing an invented production failure.
