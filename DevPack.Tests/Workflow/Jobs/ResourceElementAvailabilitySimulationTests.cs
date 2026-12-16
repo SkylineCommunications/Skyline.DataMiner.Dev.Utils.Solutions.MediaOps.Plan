@@ -9,6 +9,7 @@
 	using RT_MediaOps.Plan.Simulation;
 
 	using Skyline.DataMiner.Net.Messages;
+	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation;
 
@@ -198,6 +199,72 @@
 		}
 
 		[TestMethod]
+		public void SyncToJob_SameMessageButOtherNodesAffected_PersistsTheNodeFlags()
+		{
+			// Long names make the message fall back to the resource count, so the error text stays the same while the
+			// affected nodes change, and only the node flags tell the difference.
+			var setup = new TestSetup();
+			var elements = Enumerable.Range(0, 3).Select(i => setup.AddElement($"Element {i}")).ToArray();
+			var resources = elements.Select((element, i) => setup.CreateElementResource($"{i}_{new string('x', 140)}", element)).ToArray();
+			var job = setup.CreateJob(resources);
+
+			elements[0].State = ElementState.Stopped;
+			elements[1].State = ElementState.Stopped;
+			job = setup.ValidateAndSync(job);
+			var firstMessage = job.Errors.Single(x => x.Code == ResourceElementUnavailableJobValidationError.ErrorCode).Message;
+
+			elements[0].State = ElementState.Active;
+			elements[2].State = ElementState.Stopped;
+			setup.ValidateAndSync(job);
+
+			var stored = setup.Api.Jobs.Read(job.Id);
+			Assert.AreEqual(firstMessage, stored.Errors.Single(x => x.Code == ResourceElementUnavailableJobValidationError.ErrorCode).Message, "Expected the count-only message to stay the same.");
+			var hasErrorByResource = stored.NodeGraph.Nodes.OfType<JobResourceNode>().ToDictionary(x => x.ResourceId, x => x.HasError);
+			Assert.IsFalse(hasErrorByResource[resources[0].Id], "Expected the flag of the recovered resource to be cleared.");
+			Assert.IsTrue(hasErrorByResource[resources[1].Id]);
+			Assert.IsTrue(hasErrorByResource[resources[2].Id], "Expected the flag of the newly affected resource to be saved.");
+		}
+
+		[TestMethod]
+		public void SyncToJob_ConfirmedJob_PersistsErrorAndFlagsWithoutChangingJobOrReservationState()
+		{
+			var setup = new TestSetup();
+			var element = setup.AddElement("Encoder element");
+			var job = setup.Api.Jobs.Confirm(setup.Api.Jobs.SaveAsTentative(setup.CreateJob(setup.CreateElementResource("Encoder", element))));
+
+			element.State = ElementState.Stopped;
+			setup.ValidateAndSync(job);
+
+			var stored = setup.Api.Jobs.Read(job.Id);
+			Assert.AreEqual(JobState.Confirmed, stored.State);
+			Assert.IsTrue(stored.Errors.Any(x => x.Code == ResourceElementUnavailableJobValidationError.ErrorCode));
+			Assert.IsTrue(stored.NodeGraph.Nodes.OfType<JobResourceNode>().Single().HasError);
+			Assert.IsTrue(stored.ActionRequired, "Expected the flagged node to make the job require action.");
+			Assert.AreEqual(ReservationStatus.Confirmed, setup.GetReservation(job.Id).Status, "Expected the reservation to stay Confirmed.");
+		}
+
+		[TestMethod]
+		public void Validate_SeveralJobsOnTheSameElement_ReadsTheElementOnceAndReportsItOnEveryJob()
+		{
+			var setup = new TestSetup();
+			var element = setup.AddElement("Shared element");
+			var resource = setup.CreateElementResource("Encoder", element);
+			var firstJob = setup.CreateJob(resource);
+			var secondJob = setup.CreateJob(resource);
+
+			element.State = ElementState.Paused;
+			setup.Counter.Reset();
+			var results = setup.CountingApi.Jobs.Validate([setup.CountingApi.Jobs.Read(firstJob.Id), setup.CountingApi.Jobs.Read(secondJob.Id)]);
+
+			Assert.AreEqual(1, setup.Counter.ElementReads, "Expected the shared element to be read once.");
+			foreach (var result in results)
+			{
+				Assert.IsTrue(result.HasError(ResourceElementUnavailableJobValidationError.ErrorCode));
+				CollectionAssert.AreEqual(new[] { result.Job.NodeGraph.Nodes.Single().Id }, result.ElementUnavailableNodeIds.ToArray());
+			}
+		}
+
+		[TestMethod]
 		public void Validate_UnmanagedResource_IsNotCheckedForAnElement()
 		{
 			var setup = new TestSetup();
@@ -285,6 +352,13 @@
 			{
 				var result = Api.Jobs.Validate([job]).Single();
 				return result.SyncToJob() ? Api.Jobs.Update(result.Job) : result.Job;
+			}
+
+			public Skyline.DataMiner.Net.ResourceManager.Objects.ReservationInstance GetReservation(Guid jobId)
+			{
+				return new ResourceManagerHelper(Dms.CreateConnection().HandleSingleResponseMessage)
+					.GetReservationInstances(Skyline.DataMiner.Net.ResourceManager.Objects.ReservationInstanceExposers.Properties.StringField("Job ID").Equal(Convert.ToString(jobId)))
+					.Single();
 			}
 		}
 	}
