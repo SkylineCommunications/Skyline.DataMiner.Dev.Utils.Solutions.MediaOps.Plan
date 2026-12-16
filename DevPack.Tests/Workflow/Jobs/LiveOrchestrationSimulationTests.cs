@@ -148,6 +148,20 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			setup.ResourceManagerHelper.AddOrUpdateReservationInstances(reservation);
 		}
 
+		private static void SetInterruptedReservationTimeRange(TestSetup setup, Guid jobId, DateTime start, DateTime stop)
+		{
+			var reservation = setup.ResourceManagerHelper.GetReservationInstances(
+				ReservationInstanceExposers.Properties.StringField("Job ID").Equal(Convert.ToString(jobId))).Single();
+			foreach (var existingEvent in reservation.Events)
+			{
+				reservation.RemoveEvent(existingEvent.Key, existingEvent.Value);
+			}
+
+			reservation = reservation.NewTimeRange(new Skyline.DataMiner.Net.Time.TimeRangeUtc(start, stop));
+			reservation.Status = ReservationStatus.Interrupted;
+			setup.ResourceManagerHelper.AddOrUpdateReservationInstances(reservation);
+		}
+
 		private static LiveOrchestration.OrchestrationJobConfiguration GetLiveConfiguration(TestSetup setup, Job job)
 		{
 			// Failures while pushing the configuration to MediaOps Live are logged instead of thrown, so they would
@@ -166,6 +180,23 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			Assert.IsNotNull(liveEvent, $"Expected an orchestration event of type {eventType}.");
 
 			return liveEvent;
+		}
+
+		private static Dictionary<LiveEnums.EventType, LiveOrchestration.OrchestrationEventConfiguration> GetConfirmedEventsOfHealthyConfiguration(TestSetup setup, Job job)
+		{
+			// Guards the tests that expect nothing to be triggered: without scheduled events they would pass vacuously.
+			var liveConfiguration = GetLiveConfiguration(setup, job);
+			Assert.IsNotNull(liveConfiguration, "Expected an orchestration configuration for the confirmed job.");
+			Assert.AreEqual(4, liveConfiguration.OrchestrationEvents.Count, "Expected the four orchestration events of the confirmed job.");
+
+			var events = liveConfiguration.OrchestrationEvents.ToDictionary(x => x.EventType);
+			foreach (var eventType in new[] { LiveEnums.EventType.PrerollStart, LiveEnums.EventType.PrerollStop, LiveEnums.EventType.PostrollStart, LiveEnums.EventType.PostrollStop })
+			{
+				Assert.IsTrue(events.TryGetValue(eventType, out var liveEvent), $"Expected an orchestration event of type {eventType}.");
+				Assert.AreEqual(LiveEnums.EventState.Confirmed, liveEvent.EventState, $"Expected the {eventType} event to be scheduled.");
+			}
+
+			return events;
 		}
 
 		private static List<Guid> GetTriggeredEventIds(TestSetup setup)
@@ -424,6 +455,201 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		}
 
 		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public void SynchronizeLive_ExistingOverdueEvent_DoesNotReplayOrRewriteIt(bool failed)
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			var eventId = GetConfirmedEventsOfHealthyConfiguration(setup, job)[LiveEnums.EventType.PrerollStart].ID;
+			var scheduledTime = now.AddMinutes(-10);
+			SetOrchestrationEventTime(setup, eventId, scheduledTime);
+			if (failed)
+			{
+				SetOrchestrationEventState(setup, eventId, LiveEnums.EventState.Failed);
+			}
+
+			var originalEvent = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart);
+			job.PreRollStart = now.AddMinutes(-1);
+			job.Name += "_Updated";
+
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, DateTimeOffset.UtcNow);
+
+			var storedConfiguration = GetLiveConfiguration(setup, job);
+			var storedEvent = GetEvent(storedConfiguration, LiveEnums.EventType.PrerollStart);
+			Assert.AreEqual(job.Name, storedConfiguration.JobInfo.JobName);
+			Assert.AreEqual(originalEvent.Name, storedEvent.Name);
+			Assert.AreEqual(originalEvent.EventTime, storedEvent.EventTime);
+			Assert.AreEqual(originalEvent.SchedulerReference, storedEvent.SchedulerReference);
+			Assert.AreEqual(failed ? LiveEnums.EventState.Failed : LiveEnums.EventState.Confirmed, storedEvent.EventState);
+			Assert.IsNull(storedEvent.ActualStartTime);
+			Assert.AreEqual(0, GetTriggerCount(setup, eventId));
+			Assert.AreEqual($"{job.Name}_{LiveEnums.EventType.PrerollStop}", GetEvent(storedConfiguration, LiveEnums.EventType.PrerollStop).Name);
+		}
+
+		[TestMethod]
+		public void SynchronizeLive_AllEventsOverdue_PreservesEvenSkippedStartEvents()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			var liveEvents = GetConfirmedEventsOfHealthyConfiguration(setup, job);
+			var pastTimes = new Dictionary<LiveEnums.EventType, DateTime>
+			{
+				[LiveEnums.EventType.PrerollStart] = now.AddMinutes(-20),
+				[LiveEnums.EventType.PrerollStop] = now.AddMinutes(-15),
+				[LiveEnums.EventType.PostrollStart] = now.AddMinutes(-10),
+				[LiveEnums.EventType.PostrollStop] = now.AddMinutes(-5),
+			};
+			foreach (var pair in pastTimes)
+			{
+				SetOrchestrationEventTime(setup, liveEvents[pair.Key].ID, pair.Value);
+			}
+
+			job.PreRollStart = pastTimes[LiveEnums.EventType.PrerollStart];
+			job.Start = pastTimes[LiveEnums.EventType.PrerollStop];
+			job.End = pastTimes[LiveEnums.EventType.PostrollStart];
+			job.PostRollEnd = pastTimes[LiveEnums.EventType.PostrollStop];
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Running, null, DateTimeOffset.UtcNow);
+
+			var stored = GetLiveConfiguration(setup, job);
+			foreach (var pair in pastTimes)
+			{
+				var ev = GetEvent(stored, pair.Key);
+				Assert.AreEqual(LiveEnums.EventState.Confirmed, ev.EventState);
+				Assert.AreEqual(pair.Value, ev.EventTime?.UtcDateTime);
+				Assert.IsNull(ev.ActualStartTime);
+				Assert.AreEqual(0, GetTriggerCount(setup, ev.ID));
+			}
+		}
+
+		[TestMethod]
+		public void SynchronizeLive_OverdueEventRescheduledIntoFuture_UpdatesItsSchedule()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			var eventId = GetConfirmedEventsOfHealthyConfiguration(setup, job)[LiveEnums.EventType.PrerollStart].ID;
+			SetOrchestrationEventTime(setup, eventId, now.AddMinutes(-10));
+			job.PreRollStart = now.AddMinutes(35);
+			job.Start = now.AddMinutes(40);
+			job.End = now.AddMinutes(50);
+			job.PostRollEnd = now.AddMinutes(55);
+
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, DateTimeOffset.UtcNow);
+
+			var stored = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart);
+			Assert.AreEqual(LiveEnums.EventState.Confirmed, stored.EventState);
+			Assert.AreEqual(job.PreRollStart, stored.EventTime);
+			Assert.IsNotNull(stored.SchedulerReference);
+			Assert.AreEqual(0, GetTriggerCount(setup, eventId));
+		}
+
+		[TestMethod]
+		[DataRow(3, 2)]
+		[DataRow(5, 2)]
+		[DataRow(8, -2)]
+		public void SynchronizeLive_RescheduleInsideLiveCutoff_HandsOffChangedOccurrenceOnce(int secondsAheadAtPlanning, int secondsAheadAtSave)
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			var eventId = GetConfirmedEventsOfHealthyConfiguration(setup, job)[LiveEnums.EventType.PrerollStart].ID;
+			SetOrchestrationEventTime(setup, eventId, now.AddMinutes(-10));
+			// Put the changed start and an unchanged stop at the same instant. Live reads its own clock
+			// at save time, after Plan's snapshot; neither a sleep nor a lucky subsecond rounding is needed.
+			var eventTime = DateTime.UtcNow.RoundToNextSecond().AddSeconds(secondsAheadAtSave);
+			var planningTime = eventTime.AddSeconds(-secondsAheadAtPlanning);
+			var unchangedStop = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStop);
+			SetOrchestrationEventTime(setup, unchangedStop.ID, eventTime);
+			job.PreRollStart = job.Start = eventTime;
+
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, planningTime);
+
+			var stored = GetLiveConfiguration(setup, job);
+			Assert.AreEqual(job.PreRollStart, GetEvent(stored, LiveEnums.EventType.PrerollStart).EventTime);
+			Assert.AreEqual(1, GetTriggerCount(setup, eventId));
+			Assert.AreEqual(LiveEnums.EventState.Confirmed, GetEvent(stored, LiveEnums.EventType.PrerollStop).EventState);
+			Assert.AreEqual(unchangedStop.SchedulerReference, GetEvent(stored, LiveEnums.EventType.PrerollStop).SchedulerReference);
+
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, planningTime);
+			Assert.AreEqual(1, GetTriggerCount(setup, eventId), "Repeating synchronization must not hand off the same occurrence twice.");
+			Assert.AreEqual(0, GetTriggerCount(setup, unchangedStop.ID), "The unchanged occurrence belongs to the scheduler.");
+		}
+
+		[TestMethod]
+		[DataRow(3, 2)]
+		[DataRow(5, 2)]
+		[DataRow(8, -2)]
+		public void SynchronizeLive_FirstSaveCrossesLiveCutoff_HandsOffNewOccurrencesOnce(int secondsAheadAtPlanning, int secondsAheadAtSave)
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25));
+			Assert.AreEqual(0, setup.LiveApi.Orchestration.GetOrCreateNewOrchestrationJobConfiguration(job.Id.ToString()).OrchestrationEvents.Count, "Expected no existing Live configuration.");
+
+			// Live reads its own clock at save time, after Plan's snapshot, so the pre-roll events cross the cutoff
+			// while the later events stay scheduled.
+			var eventTime = DateTime.UtcNow.RoundToNextSecond().AddSeconds(secondsAheadAtSave);
+			var planningTime = eventTime.AddSeconds(-secondsAheadAtPlanning);
+			job.PreRollStart = job.Start = eventTime;
+
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, planningTime);
+
+			var stored = GetLiveConfiguration(setup, job);
+			Assert.AreEqual(4, stored.OrchestrationEvents.Count, "Expected the four orchestration events of the job.");
+			var preRollStart = GetEvent(stored, LiveEnums.EventType.PrerollStart);
+			var preRollStop = GetEvent(stored, LiveEnums.EventType.PrerollStop);
+			Assert.AreEqual(eventTime, preRollStart.EventTime?.UtcDateTime);
+			Assert.AreEqual(eventTime, preRollStop.EventTime?.UtcDateTime);
+			Assert.AreEqual(1, GetTriggerCount(setup, preRollStart.ID));
+			Assert.AreEqual(1, GetTriggerCount(setup, preRollStop.ID));
+			foreach (var eventType in new[] { LiveEnums.EventType.PostrollStart, LiveEnums.EventType.PostrollStop })
+			{
+				var laterEvent = GetEvent(stored, eventType);
+				Assert.AreEqual(LiveEnums.EventState.Confirmed, laterEvent.EventState);
+				Assert.IsNotNull(laterEvent.SchedulerReference);
+				Assert.AreEqual(0, GetTriggerCount(setup, laterEvent.ID));
+			}
+
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, planningTime);
+
+			var repeated = GetLiveConfiguration(setup, job);
+			CollectionAssert.AreEquivalent(stored.OrchestrationEvents.Select(x => x.ID).ToList(), repeated.OrchestrationEvents.Select(x => x.ID).ToList());
+			Assert.AreEqual(1, GetTriggerCount(setup, preRollStart.ID), "Repeating synchronization must not hand off the same occurrence twice.");
+			Assert.AreEqual(1, GetTriggerCount(setup, preRollStop.ID), "Repeating synchronization must not hand off the same occurrence twice.");
+			Assert.AreEqual(0, GetTriggerCount(setup, GetEvent(repeated, LiveEnums.EventType.PostrollStart).ID));
+			Assert.AreEqual(0, GetTriggerCount(setup, GetEvent(repeated, LiveEnums.EventType.PostrollStop).ID));
+		}
+
+		[TestMethod]
+		public void AddLockManagerElement_ExplicitAddressInUse_Throws()
+		{
+			var dms = MediaOpsPlanSimulation.Create();
+			dms.AddLockManagerElement("A", 1, 900);
+
+			Assert.ThrowsException<ArgumentException>(() => dms.AddLockManagerElement("B", 1, 900));
+			dms.AddLockManagerElement("B", 2, 900);
+		}
+
+		[TestMethod]
+		public void SynchronizeLive_ScheduledEventWithinImmediateThreshold_LeavesItToScheduler()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(5), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(25)));
+			var originalEvent = GetConfirmedEventsOfHealthyConfiguration(setup, job)[LiveEnums.EventType.PrerollStart];
+
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Confirmed, null, job.PreRollStart.AddSeconds(-3));
+
+			var storedEvent = GetEvent(GetLiveConfiguration(setup, job), LiveEnums.EventType.PrerollStart);
+			Assert.AreEqual(LiveEnums.EventState.Confirmed, storedEvent.EventState);
+			Assert.AreEqual(originalEvent.SchedulerReference, storedEvent.SchedulerReference);
+			Assert.AreEqual(0, GetTriggerCount(setup, storedEvent.ID));
+		}
+
+		[TestMethod]
 		public void Confirm_ReservationStartsRunningDuringConfirm_ReturnsRunningJobAndSynchronizesLiveOnce()
 		{
 			var setup = CreateSetup();
@@ -626,6 +852,159 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 				LiveEnums.EventState.Cancelled,
 				GetEvent(GetLiveConfiguration(setup, updatedJob), LiveEnums.EventType.PrerollStart).EventState,
 				"A save that only changed job relationships must not push anything to MediaOps Live.");
+		}
+
+		[DataRow(10, 20, JobState.Confirmed)]
+		[DataRow(-10, 10, JobState.Running)]
+		[DataRow(-20, -10, JobState.Completed)]
+		[TestMethod]
+		public void SynchronizeState_InterruptedReservation_RepairsStateWithoutExecutingOrchestration(int startMinutes, int stopMinutes, JobState expectedState)
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(10), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(20)));
+			GetConfirmedEventsOfHealthyConfiguration(setup, job);
+			var before = GetTriggeredEventIds(setup).ToArray();
+			SetInterruptedReservationTimeRange(setup, job.Id, now.AddMinutes(startMinutes), now.AddMinutes(stopMinutes));
+
+			var result = setup.Api.Jobs.SynchronizeStateWithResult(job.Id);
+
+			Assert.AreEqual(JobState.Confirmed, result.PreviousState);
+			Assert.AreEqual(expectedState, result.Job.State);
+			Assert.AreEqual(expectedState != JobState.Confirmed, result.Changed);
+			Assert.AreEqual(expectedState, setup.Api.Jobs.Read(job.Id).State);
+			CollectionAssert.AreEqual(before, GetTriggeredEventIds(setup).ToArray(), "Recovery must not execute orchestration.");
+			var reservation = setup.ResourceManagerHelper.GetReservationInstances(
+				ReservationInstanceExposers.Properties.StringField("Job ID").Equal(Convert.ToString(job.Id))).Single();
+			Assert.AreEqual(ReservationStatus.Interrupted, reservation.Status, "Recovery must not modify the reservation status.");
+			var repeated = setup.Api.Jobs.SynchronizeStateWithResult(job.Id);
+			Assert.AreEqual(expectedState, repeated.Job.State, "Recovery must be idempotent.");
+			Assert.AreEqual(expectedState, repeated.PreviousState);
+			Assert.IsFalse(repeated.Changed);
+		}
+
+		[DataRow(ReservationStatus.Ongoing, JobState.Running)]
+		[DataRow(ReservationStatus.Ended, JobState.Completed)]
+		[TestMethod]
+		public void SynchronizeState_ReservationStatusIsAuthoritative(ReservationStatus status, JobState expectedState)
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(10), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(20)));
+			SetReservationStatus(setup, job.Id, status);
+
+			var result = setup.Api.Jobs.SynchronizeState(job.Id);
+
+			Assert.AreEqual(expectedState, result.State);
+			Assert.AreEqual(0, GetTriggeredEventIds(setup).Count, "Recovery must not execute orchestration.");
+		}
+
+		[TestMethod]
+		public void SynchronizeState_CanceledReservation_ReportsInconsistency()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(10), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(20)));
+			SetReservationStatus(setup, job.Id, ReservationStatus.Canceled);
+
+			var error = Assert.ThrowsException<MediaOpsException>(() => setup.Api.Jobs.SynchronizeState(job.Id));
+
+			Assert.IsTrue(error.TraceData.ErrorData.OfType<JobInvalidStateError>().Any());
+			Assert.AreEqual(JobState.Confirmed, setup.Api.Jobs.Read(job.Id).State);
+			Assert.AreEqual(0, GetTriggeredEventIds(setup).Count, "Recovery must not execute orchestration.");
+		}
+
+		[TestMethod]
+		public void SynchronizeState_MissingReservation_ReportsFailureWithoutChangingTheJob()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(10), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(20)));
+			var reservation = setup.ResourceManagerHelper.GetReservationInstances(
+				ReservationInstanceExposers.Properties.StringField("Job ID").Equal(Convert.ToString(job.Id))).Single();
+			setup.ResourceManagerHelper.RemoveReservationInstances(reservation);
+
+			var error = Assert.ThrowsException<MediaOpsException>(() => setup.Api.Jobs.SynchronizeState(job.Id));
+
+			Assert.IsTrue(error.TraceData.ErrorData.OfType<JobReservationNotFoundError>().Any());
+			Assert.AreEqual(JobState.Confirmed, setup.Api.Jobs.Read(job.Id).State);
+			Assert.AreEqual(0, GetTriggeredEventIds(setup).Count);
+		}
+
+		[TestMethod]
+		public void SynchronizeState_DuplicateReservationsWithConflictingStatuses_ReportsFailureWithoutChangingTheJob()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(10), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(20)));
+			SetReservationStatus(setup, job.Id, ReservationStatus.Confirmed);
+			var original = setup.ResourceManagerHelper.GetReservationInstances(
+				ReservationInstanceExposers.Properties.StringField("Job ID").Equal(Convert.ToString(job.Id))).Single();
+
+			// Without a resource, so that the duplicate is accepted next to the original reservation.
+			var duplicate = new ReservationInstance(new Skyline.DataMiner.Net.Time.TimeRangeUtc(original.TimeRange.Start, original.TimeRange.Stop))
+			{
+				ID = Guid.NewGuid(),
+				Name = $"{original.Name}_Duplicate",
+				Status = ReservationStatus.Ended,
+			};
+			duplicate.Properties.AddOrUpdate("Job ID", Convert.ToString(job.Id));
+			setup.ResourceManagerHelper.AddOrUpdateReservationInstances(duplicate);
+
+			var reservations = setup.ResourceManagerHelper.GetReservationInstances(
+				ReservationInstanceExposers.Properties.StringField("Job ID").Equal(Convert.ToString(job.Id)));
+			Assert.AreEqual(2, reservations.Count(), "Expected two core reservations for the job.");
+			Assert.AreEqual(1, reservations.Count(x => x.Status == ReservationStatus.Confirmed));
+			Assert.AreEqual(1, reservations.Count(x => x.Status == ReservationStatus.Ended));
+
+			var storedBefore = setup.Api.Jobs.Read(job.Id);
+			var eventStatesBefore = GetConfirmedEventsOfHealthyConfiguration(setup, job).ToDictionary(x => x.Key, x => (x.Value.ID, x.Value.EventState, x.Value.EventTime));
+
+			var error = Assert.ThrowsException<MediaOpsException>(() => setup.Api.Jobs.SynchronizeState(job.Id));
+
+			Assert.IsTrue(error.TraceData.ErrorData.OfType<JobReservationNotFoundError>().Any(), "Expected a typed failure about the reservations of the job.");
+			var storedAfter = setup.Api.Jobs.Read(job.Id);
+			Assert.AreEqual(JobState.Confirmed, storedAfter.State);
+			Assert.AreEqual(storedBefore.Name, storedAfter.Name);
+			Assert.AreEqual(storedBefore.Start, storedAfter.Start);
+			Assert.AreEqual(storedBefore.End, storedAfter.End);
+			CollectionAssert.AreEquivalent(
+				eventStatesBefore.ToList(),
+				GetConfirmedEventsOfHealthyConfiguration(setup, job).ToDictionary(x => x.Key, x => (x.Value.ID, x.Value.EventState, x.Value.EventTime)).ToList(),
+				"Expected the orchestration of the job to be untouched.");
+			Assert.AreEqual(0, GetTriggeredEventIds(setup).Count, "Recovery must not execute orchestration.");
+		}
+
+		[TestMethod]
+		public void SynchronizeState_RunningJobWithEndedReservation_Completes()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(10), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(20)));
+			SetReservationStatus(setup, job.Id, ReservationStatus.Ongoing);
+			Assert.AreEqual(JobState.Running, setup.Api.Jobs.SynchronizeState(job.Id).State);
+			SetReservationStatus(setup, job.Id, ReservationStatus.Ended);
+
+			Assert.AreEqual(JobState.Completed, setup.Api.Jobs.SynchronizeState(job.Id).State);
+			Assert.AreEqual(0, GetTriggeredEventIds(setup).Count, "Recovery must not execute orchestration.");
+		}
+
+		[TestMethod]
+		public void SynchronizeStateWithResult_StaleSnapshot_ReportsStateReadUnderLock()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var staleJob = Confirm(setup, CreateJob(setup, now.AddMinutes(10), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(20)));
+			SetInterruptedReservationTimeRange(setup, staleJob.Id, now.AddMinutes(-10), now.AddMinutes(10));
+			Assert.AreEqual(JobState.Running, setup.Api.Jobs.SynchronizeState(staleJob.Id).State);
+
+			var success = DomJobHandler.TrySynchronizeState((MediaOpsPlanApi)setup.Api, staleJob, true, out var previousState, out var result);
+
+			Assert.IsTrue(success);
+			Assert.AreEqual(JobState.Confirmed, staleJob.State);
+			Assert.AreEqual(JobState.Running, previousState);
+			Assert.AreEqual(JobState.Running, new Job((MediaOpsPlanApi)setup.Api, result.SuccessfulItems.Single()).State);
+			Assert.AreEqual(0, GetTriggeredEventIds(setup).Count);
 		}
 
 		[TestMethod]
