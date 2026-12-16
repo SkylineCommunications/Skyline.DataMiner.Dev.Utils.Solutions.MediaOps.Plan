@@ -419,6 +419,31 @@
 			Assert.IsFalse(result.Job.NodeGraph.Nodes.OfType<JobResourceNode>().Single().HasError);
 		}
 
+		[DataTestMethod]
+		[DataRow(ReservationStatus.Ongoing, JobState.Running)]
+		[DataRow(ReservationStatus.Ended, JobState.Completed)]
+		public void SynchronizeState_AfterReportedFailure_RemovesErrorAndNodeFlag(ReservationStatus reservationStatus, JobState expectedState)
+		{
+			var setup = new TestSetup();
+			var encoder = setup.CreateElementResource("Encoder");
+			var job = setup.Api.Jobs.Confirm(setup.Api.Jobs.SaveAsTentative(setup.CreateJob(encoder)));
+			setup.Api.Jobs.ReportStartActionsFailure(job.Id, [new StartActionsFailure("ResourceElementNotActive", encoder.CoreResourceId)]);
+
+			// The reservation started after all, but its START event was missed, so the job is reconciled with it.
+			var reservation = setup.GetReservation(job.Id);
+			reservation.Status = reservationStatus;
+			setup.ResourceManagerHelper.AddOrUpdateReservationInstances(reservation);
+
+			var synchronized = setup.Api.Jobs.SynchronizeState(job.Id);
+
+			Assert.AreEqual(expectedState, synchronized.State);
+			var stored = setup.Api.Jobs.Read(job.Id);
+			Assert.AreEqual(expectedState, stored.State);
+			Assert.IsFalse(stored.Errors.Any(x => x.Code == StartActionsFailedJobValidationError.ErrorCode), "Expected the reconciled job not to report the start failure.");
+			Assert.IsFalse(stored.NodeGraph.Nodes.OfType<JobResourceNode>().Single().HasError, "Expected the node error of the start failure to be cleared.");
+			Assert.IsFalse(stored.ActionRequired);
+		}
+
 		private sealed class TestSetup
 		{
 			private readonly ResourcePool pool;
