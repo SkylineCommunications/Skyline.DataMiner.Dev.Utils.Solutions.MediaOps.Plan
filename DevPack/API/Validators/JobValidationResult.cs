@@ -64,7 +64,9 @@
 				changed = true;
 			}
 
-			return SyncNodeErrorStates(node => quarantinedNodeIds.Contains(node.Id) || elementUnavailableNodeIds.Contains(node.Id)) || changed;
+			// A node flagged for a start actions failure keeps its flag as long as that failure is kept on the job.
+			var keepsStartActionsFailure = errors.ContainsKey(StartActionsFailedJobValidationError.ErrorCode);
+			return SyncNodeErrorStates(node => quarantinedNodeIds.Contains(node.Id) || elementUnavailableNodeIds.Contains(node.Id) || (keepsStartActionsFailure && node.HasError)) || changed;
 		}
 
 		internal bool ClearResolvedErrorsFromUpdate()
@@ -75,7 +77,9 @@
 			}
 
 			var changed = false;
-			var clearableCodes = JobValidationError.MediaOpsOwnedErrorCodes.Where(code => code != TransitionToTentativeJobValidationError.ErrorCode).ToHashSet(StringComparer.Ordinal);
+			var clearableCodes = JobValidationError.MediaOpsOwnedErrorCodes
+				.Where(code => code != TransitionToTentativeJobValidationError.ErrorCode && code != StartActionsFailedJobValidationError.ErrorCode)
+				.ToHashSet(StringComparer.Ordinal);
 			foreach (var error in Job.Errors.Where(error => clearableCodes.Contains(error.Code) && !errors.ContainsKey(error.Code)).ToArray())
 			{
 				Job.RemoveError(error.Code);
@@ -83,8 +87,10 @@
 			}
 
 			// An update only clears resolved states, so an unavailable element keeps an existing node error but does not
-			// raise a new one; that is left to the validation (SyncToJob), which also reports the error on the job.
-			return SyncNodeErrorStates(node => quarantinedNodeIds.Contains(node.Id) || (node.HasError && elementUnavailableNodeIds.Contains(node.Id))) || changed;
+			// raise a new one; that is left to the validation (SyncToJob), which also reports the error on the job. A start
+			// actions failure is never cleared by an update, so neither are the node errors it raised.
+			var hasStartActionsFailure = Job.Errors.Any(error => error.Code == StartActionsFailedJobValidationError.ErrorCode);
+			return SyncNodeErrorStates(node => quarantinedNodeIds.Contains(node.Id) || (node.HasError && (hasStartActionsFailure || elementUnavailableNodeIds.Contains(node.Id)))) || changed;
 		}
 
 		private bool SyncNodeErrorStates(Func<JobResourceNode, bool> hasError)
