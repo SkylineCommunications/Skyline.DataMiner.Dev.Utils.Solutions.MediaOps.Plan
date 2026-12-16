@@ -995,6 +995,7 @@
 				hash = (hash * 23) + OrganizationId.GetHashCode();
 				hash = (hash * 23) + OwnerId.GetHashCode();
 				hash = (hash * 23) + RecurringJobId.GetHashCode();
+				hash = (hash * 23) + ActionRequired.GetHashCode();
 
 				foreach (var contactId in contactIds.OrderBy(x => x).ToArray())
 				{
@@ -1035,6 +1036,7 @@
 				   OrganizationId == other.OrganizationId &&
 				   OwnerId == other.OwnerId &&
 				   RecurringJobId == other.RecurringJobId &&
+				   ActionRequired == other.ActionRequired &&
 				   contactIds.SetEquals(other.contactIds) &&
 				   ErrorsEqual(other);
 		}

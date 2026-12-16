@@ -421,6 +421,13 @@ api.Jobs.SetOrchestrationState(jobId, new OrchestrationUpdateDetails
 - Only the error is written: the job isn't revalidated, its reservation and MediaOps Live configuration aren't synchronized, and the error is also added to Completed and Canceled jobs.
 - Every call, ignored update, written error and failure is logged through the logger passed to `api.SetLogger(...)`.
 
+## Job Validation
+
+`api.Jobs.Validate(jobs)` checks jobs against their current dependencies and returns a `JobValidationResult` per job; `result.SyncToJob()` writes the result onto the job (save it with `api.Jobs.Update`). Validation errors are owned by MediaOps: `SyncToJob` adds the ones that apply and removes the ones that no longer do.
+
+- A resource linked to an element (element and virtual function resources) whose element is paused, stopped, in error or no longer exists is reported with `ResourceElementUnavailableJobValidationError` (`J106`). One error lists every affected resource, the resource nodes are flagged (`JobResourceNode.HasError`) and their IDs are in `result.ElementUnavailableNodeIds`. The element states are read from the DataMiner System on every validation.
+- A job update clears the error and the node flags once the element is available again, but never raises them; only a validation does. A save therefore only reads the elements of the flagged nodes of a job that reports `J106`, so ordinary saves don't read element states.
+
 ## Eligible Resources
 
 `api.Resources.GetEligibleResources(EligibleResourcesContext)` finds resources that satisfy a set of capability/capacity requirements for a time range, together with how much of their capacity is already consumed:

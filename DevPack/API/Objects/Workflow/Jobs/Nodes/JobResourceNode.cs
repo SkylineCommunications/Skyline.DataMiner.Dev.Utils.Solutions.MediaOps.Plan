@@ -81,6 +81,24 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		/// </summary>
 		public bool HasError { get; internal set; }
 
+		/// <inheritdoc/>
+		public override bool Equals(object obj)
+		{
+			return obj is JobResourceNode other
+				&& base.Equals(other)
+				&& HasError == other.HasError;
+		}
+
+		/// <inheritdoc/>
+		public override int GetHashCode()
+		{
+			unchecked
+			{
+				// Part of the change tracking, so a save that only changes the error state is not skipped.
+				return (base.GetHashCode() * 23) + HasError.GetHashCode();
+			}
+		}
+
 		internal override void ApplyJobNodeChanges(StorageWorkflow.NodesSection section)
 		{
 			section.NodeType = StorageWorkflow.SlcWorkflowIds.Enums.Nodetype.Resource;
