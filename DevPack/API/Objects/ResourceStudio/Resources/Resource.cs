@@ -606,11 +606,7 @@
 				throw new ArgumentNullException(nameof(instances));
 			}
 
-			if (!instances.Any())
-			{
-				return [];
-			}
-
+			// No emptiness check up front: on a deferred DOM read it would run the query an extra time.
 			return InstantiateResourcesIterator(planApi, instances);
 		}
 
