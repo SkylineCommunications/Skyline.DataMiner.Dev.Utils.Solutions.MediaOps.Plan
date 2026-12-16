@@ -239,6 +239,9 @@
 					ReportError(job.Id, new JobInvalidStateError { Id = job.Id, ErrorMessage = $"Failed to synchronize job to Running: {error}" });
 					return;
 				}
+
+				// The reservation did start, so a start actions failure that was reported for it no longer applies.
+				stored = RemoveStartActionsFailureError(stored);
 			}
 
 			if (stored.Status == running && ended)
