@@ -308,6 +308,15 @@
 					return;
 				}
 
+				// SRM runs the failure script asynchronously, so the job can already have been started, stopped or canceled
+				// by the time it arrives; the failed start no longer applies then.
+				if (storedJob.Status != Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Confirmed)
+				{
+					planApi.Logger.Information(this, $"Ignored the start actions failure of job {jobId}, because the job is {storedJob.Status} instead of Confirmed.");
+					ReportSuccess(storedJob);
+					return;
+				}
+
 				var job = new Job(planApi, storedJob);
 				StartActionsFailureReport.Apply(planApi, job, failures);
 				job.ActionRequired = RequiresAction(new ConfigurationStateCalculator(planApi, planApi.LiveApi, [job]), job);
@@ -1481,6 +1490,9 @@
 					failedJobIds.Add(domJob.ID.Id);
 					continue;
 				}
+
+				// A job that was returned to Tentative after a failed start keeps J107; it started now, so the failure is over.
+				latestDomJob = RemoveStartActionsFailureError(latestDomJob);
 
 				if (reservationStatus == Net.Messages.ReservationStatus.Ended
 					&& latestDomJob.Status != Storage.DOM.SlcWorkflow.SlcWorkflowIds.Behaviors.Job_Behavior.StatusesEnum.Completed)

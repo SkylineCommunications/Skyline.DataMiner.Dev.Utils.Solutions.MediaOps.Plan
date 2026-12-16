@@ -6,7 +6,10 @@
 	using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 	using RT_MediaOps.Plan.Extensions;
+	using RT_MediaOps.Plan.Simulation;
 
+	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
+	using Skyline.DataMiner.Net.ManagerStore;
 	using Skyline.DataMiner.Net.Messages;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Net.ResourceManager.Objects;
@@ -208,6 +211,201 @@
 			Assert.IsFalse(stored.ActionRequired);
 		}
 
+		[TestMethod]
+		public void Confirm_ReservationAlreadyConfirmedWithoutEvent_AddsEvent()
+		{
+			var setup = new TestSetup();
+			var job = setup.Api.Jobs.SaveAsTentative(setup.CreateJob(setup.CreateElementResource("Encoder")));
+
+			// Mirrors an earlier confirm that confirmed the reservation (saved by an older version) but not the job.
+			var reservation = setup.GetReservation(job.Id);
+			reservation.Status = ReservationStatus.Confirmed;
+			reservation.OnStartActionsFailureEvent = null;
+			setup.ResourceManagerHelper.AddOrUpdateReservationInstances(reservation);
+
+			setup.Api.Jobs.Confirm(job);
+
+			Assert.AreEqual(ExpectedScript, setup.GetReservation(job.Id).OnStartActionsFailureEvent?.Script);
+		}
+
+		[TestMethod]
+		public void Start_ConfirmedReservationWithoutEvent_AddsEvent()
+		{
+			var setup = new TestSetup();
+			var job = setup.Api.Jobs.Confirm(setup.Api.Jobs.SaveAsTentative(setup.CreateJob(setup.CreateElementResource("Encoder"))));
+
+			var reservation = setup.GetReservation(job.Id);
+			reservation.OnStartActionsFailureEvent = null;
+			setup.ResourceManagerHelper.AddOrUpdateReservationInstances(reservation);
+
+			setup.Api.Jobs.Start(job.Id);
+
+			Assert.AreEqual(ExpectedScript, setup.GetReservation(job.Id).OnStartActionsFailureEvent?.Script);
+		}
+
+		[TestMethod]
+		public void ReportStartActionsFailure_SeveralFailures_FlagsEveryNodeOfTheFailingResourcesAndListsThemAll()
+		{
+			var setup = new TestSetup();
+			var encoder = setup.CreateElementResource("Encoder", concurrency: 2);
+			var decoder = setup.CreateElementResource("Decoder");
+			var router = setup.CreateElementResource("Router");
+			var job = setup.Api.Jobs.Confirm(setup.Api.Jobs.SaveAsTentative(setup.CreateJob(encoder, encoder, decoder, router)));
+
+			setup.Api.Jobs.ReportStartActionsFailure(job.Id,
+			[
+				new StartActionsFailure("ResourceElementNotActive", encoder.CoreResourceId),
+				new StartActionsFailure("ResourceElementNotActive", decoder.CoreResourceId),
+				new StartActionsFailure("ResourceElementNotActive", Guid.NewGuid(), "External"),
+			]);
+
+			var reported = setup.Api.Jobs.Read(job.Id);
+			Assert.AreEqual(
+				"The reservation of the job could not be started: 'Encoder' (ResourceElementNotActive); 'Decoder' (ResourceElementNotActive); 'External' (ResourceElementNotActive).",
+				reported.Errors.Single(x => x.Code == StartActionsFailedJobValidationError.ErrorCode).Message);
+			var nodes = reported.NodeGraph.Nodes.OfType<JobResourceNode>().ToList();
+			Assert.IsTrue(nodes.Where(x => x.ResourceId == encoder.Id).All(x => x.HasError), "Expected both nodes of the encoder to be flagged.");
+			Assert.AreEqual(2, nodes.Count(x => x.ResourceId == encoder.Id));
+			Assert.IsTrue(nodes.Single(x => x.ResourceId == decoder.Id).HasError);
+			Assert.IsFalse(nodes.Single(x => x.ResourceId == router.Id).HasError, "Expected a resource without a failure not to be flagged.");
+		}
+
+		[TestMethod]
+		public void ReportStartActionsFailure_JobAlreadyRunning_IsIgnored()
+		{
+			var setup = new TestSetup();
+			var encoder = setup.CreateElementResource("Encoder");
+			var job = setup.Api.Jobs.Confirm(setup.Api.Jobs.SaveAsTentative(setup.CreateJob(encoder)));
+			setup.MarkReservationAsOngoing(job.Id);
+			setup.Api.Jobs.TransitionToRunning(job.Id);
+
+			setup.Api.Jobs.ReportStartActionsFailure(job.Id, [new StartActionsFailure("ResourceElementNotActive", encoder.CoreResourceId)]);
+
+			var stored = setup.Api.Jobs.Read(job.Id);
+			Assert.AreEqual(JobState.Running, stored.State);
+			Assert.IsFalse(stored.Errors.Any(x => x.Code == StartActionsFailedJobValidationError.ErrorCode), "Expected a late report not to add the error to a running job.");
+			Assert.IsFalse(stored.NodeGraph.Nodes.OfType<JobResourceNode>().Single().HasError);
+		}
+
+		[TestMethod]
+		public void Confirm_JobWithFailureStartsRightAway_RemovesError()
+		{
+			var setup = new TestSetup();
+			var encoder = setup.CreateElementResource("Encoder");
+			var job = setup.Api.Jobs.SaveAsTentative(setup.CreateJob(DateTime.UtcNow.AddMinutes(-5).RoundToNextSecond(), encoder));
+
+			// A job returned to Tentative after a failed start keeps the error.
+			job.AddError(new StartActionsFailedJobValidationError("The reservation of the job could not be started."));
+			job = setup.Api.Jobs.Update(job);
+			Assert.IsTrue(job.Errors.Any(x => x.Code == StartActionsFailedJobValidationError.ErrorCode));
+
+			setup.Dms.StartConfirmedReservationsImmediately = true;
+			var confirmed = setup.Api.Jobs.Confirm(job);
+
+			Assert.AreEqual(JobState.Running, confirmed.State);
+			Assert.IsFalse(confirmed.Errors.Any(x => x.Code == StartActionsFailedJobValidationError.ErrorCode), "Expected the returned job not to report the start failure.");
+			Assert.IsFalse(setup.Api.Jobs.Read(job.Id).Errors.Any(x => x.Code == StartActionsFailedJobValidationError.ErrorCode), "Expected the stored job not to report the start failure.");
+		}
+
+		[DataTestMethod]
+		[DataRow(false, DisplayName = "Removal rejected")]
+		[DataRow(true, DisplayName = "Removal throws")]
+		public void TransitionToRunning_RemovingTheErrorFails_StillRunsAndValidationRemovesTheErrorLater(bool throws)
+		{
+			var setup = new TestSetup();
+			var element = setup.AddElement("Encoder element");
+			var encoder = setup.CreateElementResource("Encoder", element);
+			var job = setup.Api.Jobs.Confirm(setup.Api.Jobs.SaveAsTentative(setup.CreateJob(encoder)));
+			setup.Api.Jobs.ReportStartActionsFailure(job.Id, [new StartActionsFailure("ResourceElementNotActive", encoder.CoreResourceId)]);
+			setup.MarkReservationAsOngoing(job.Id);
+
+			if (throws)
+			{
+				setup.Counter.FailNextMessageWhen = message => message is ManagerStoreBulkCreateOrUpdateRequest<DomInstance>;
+			}
+			else
+			{
+				setup.Counter.RejectDomInstanceWrite = instance => instance.ID.Id == job.Id;
+			}
+
+			var running = setup.CountingApi.Jobs.TransitionToRunning(job.Id);
+			setup.Counter.RejectDomInstanceWrite = null;
+			setup.Counter.FailNextMessageWhen = null;
+
+			Assert.AreEqual(JobState.Running, running.State);
+			var stored = setup.Api.Jobs.Read(job.Id);
+			Assert.IsTrue(stored.Errors.Any(x => x.Code == StartActionsFailedJobValidationError.ErrorCode), "Expected the error to stay when its removal failed.");
+
+			// Even with a resource that is still unavailable, the error doesn't apply to a running job anymore.
+			element.State = ElementState.Stopped;
+			var validated = setup.ValidateAndSync(stored);
+
+			Assert.IsFalse(validated.Errors.Any(x => x.Code == StartActionsFailedJobValidationError.ErrorCode), "Expected the validation to remove the error of the running job.");
+			Assert.IsTrue(validated.Errors.Any(x => x.Code == ResourceElementUnavailableJobValidationError.ErrorCode));
+		}
+
+		[DataTestMethod]
+		[DataRow(GenericJobValidationError.ErrorCode)]
+		[DataRow(CoreResourceNotFoundJobValidationError.ErrorCode)]
+		[DataRow(CoreResourceUnavailableJobValidationError.ErrorCode)]
+		[DataRow(ResourceElementUnavailableJobValidationError.ErrorCode)]
+		public void SyncToJob_BlockingErrorRemains_KeepsTheOriginalErrorAndNodeFlag(string blockingErrorCode)
+		{
+			var setup = new TestSetup();
+			var element = setup.AddElement("Encoder element");
+			var encoder = setup.CreateElementResource("Encoder", element);
+			var job = setup.Api.Jobs.Confirm(setup.Api.Jobs.SaveAsTentative(setup.CreateJob(encoder)));
+			setup.Api.Jobs.ReportStartActionsFailure(job.Id, [new StartActionsFailure("ResourceElementNotActive", encoder.CoreResourceId)]);
+			var reported = setup.Api.Jobs.Read(job.Id);
+			var originalMessage = reported.Errors.Single(x => x.Code == StartActionsFailedJobValidationError.ErrorCode).Message;
+
+			var api = setup.Api;
+			switch (blockingErrorCode)
+			{
+				case GenericJobValidationError.ErrorCode:
+					setup.Counter.FailNextMessageWhen = message => message is GetElementByIDMessage;
+					api = setup.CountingApi;
+					break;
+
+				case CoreResourceNotFoundJobValidationError.ErrorCode:
+					setup.ResourceManagerHelper.RemoveResources(new Skyline.DataMiner.Net.Messages.Resource(encoder.CoreResourceId));
+					break;
+
+				case CoreResourceUnavailableJobValidationError.ErrorCode:
+					setup.SetCoreResourceMode(encoder.CoreResourceId, ResourceMode.Unavailable);
+					break;
+
+				default:
+					element.State = ElementState.Stopped;
+					break;
+			}
+
+			var result = api.Jobs.Validate([reported]).Single();
+			Assert.IsTrue(result.HasError(blockingErrorCode), $"Expected the validation to report {blockingErrorCode}.");
+			result.SyncToJob();
+
+			Assert.AreEqual(originalMessage, result.Job.Errors.Single(x => x.Code == StartActionsFailedJobValidationError.ErrorCode).Message);
+			Assert.IsTrue(result.Job.NodeGraph.Nodes.OfType<JobResourceNode>().Single().HasError);
+		}
+
+		[TestMethod]
+		public void SyncToJob_OnlyNonBlockingErrorRemains_RemovesTheError()
+		{
+			var setup = new TestSetup();
+			var encoder = setup.CreateElementResource("Encoder");
+			var job = setup.Api.Jobs.Confirm(setup.Api.Jobs.SaveAsTentative(setup.CreateJob(encoder)));
+			setup.Api.Jobs.ReportStartActionsFailure(job.Id, [new StartActionsFailure("ResourceElementNotActive", encoder.CoreResourceId)]);
+			var reported = setup.Api.Jobs.Read(job.Id);
+			reported.AddError(new Skyline.DataMiner.Solutions.MediaOps.Plan.API.JobError("CUSTOM1", "Unrelated"));
+
+			var result = setup.Api.Jobs.Validate([reported]).Single();
+			result.SyncToJob();
+
+			Assert.IsFalse(result.Job.Errors.Any(x => x.Code == StartActionsFailedJobValidationError.ErrorCode));
+			Assert.IsTrue(result.Job.Errors.Any(x => x.Code == "CUSTOM1"), "Expected an error that isn't owned by MediaOps to stay.");
+			Assert.IsFalse(result.Job.NodeGraph.Nodes.OfType<JobResourceNode>().Single().HasError);
+		}
+
 		private sealed class TestSetup
 		{
 			private readonly ResourcePool pool;
@@ -221,12 +419,18 @@
 				var connection = Dms.CreateConnection();
 				Api = connection.GetMediaOpsPlanApi();
 				ResourceManagerHelper = new ResourceManagerHelper(connection.HandleSingleResponseMessage);
+				Counter = new CountingConnection(Dms.CreateConnection());
+				CountingApi = Counter.GetMediaOpsPlanApi();
 				pool = Api.ResourcePools.Complete(Api.ResourcePools.Create(new ResourcePool { Name = "Pool" }));
 			}
 
 			public SimulatedDms Dms { get; }
 
 			public IMediaOpsPlanApi Api { get; }
+
+			public CountingConnection Counter { get; }
+
+			public IMediaOpsPlanApi CountingApi { get; }
 
 			public ResourceManagerHelper ResourceManagerHelper { get; }
 
@@ -235,16 +439,20 @@
 				return Dms.AddElement(name, dmaId: 1, elementId: ++nextElementId, protocolName: ProtocolName);
 			}
 
-			public PlanResource CreateElementResource(string name, SimulatedElement? element = null)
+			public PlanResource CreateElementResource(string name, SimulatedElement? element = null, int concurrency = 1)
 			{
 				element ??= AddElement($"{name} element");
-				var resource = new ElementResource { Name = name, AgentId = element.DmaId, ElementId = element.ElementId }.AssignToPool(pool);
+				var resource = new ElementResource { Name = name, AgentId = element.DmaId, ElementId = element.ElementId, Concurrency = concurrency }.AssignToPool(pool);
 				return Api.Resources.Complete(Api.Resources.Create(resource));
 			}
 
 			public Job CreateJob(params PlanResource[] resources)
 			{
-				var start = DateTime.UtcNow.AddHours(1).RoundToNextSecond();
+				return CreateJob(DateTime.UtcNow.AddHours(1).RoundToNextSecond(), resources);
+			}
+
+			public Job CreateJob(DateTime start, params PlanResource[] resources)
+			{
 				var job = new Job
 				{
 					Name = $"Job {Guid.NewGuid()}",
@@ -260,6 +468,20 @@
 				}
 
 				return Api.Jobs.Create(job);
+			}
+
+			public void MarkReservationAsOngoing(Guid jobId)
+			{
+				var reservation = GetReservation(jobId);
+				reservation.Status = ReservationStatus.Ongoing;
+				ResourceManagerHelper.AddOrUpdateReservationInstances(reservation);
+			}
+
+			public void SetCoreResourceMode(Guid coreResourceId, ResourceMode mode)
+			{
+				var coreResource = ResourceManagerHelper.GetResources(Skyline.DataMiner.Net.Messages.ResourceExposers.ID.Equal(coreResourceId)).Single();
+				coreResource.Mode = mode;
+				ResourceManagerHelper.AddOrUpdateResources(coreResource);
 			}
 
 			public ReservationInstance GetReservation(Guid jobId)

@@ -433,7 +433,9 @@ api.Jobs.ReportStartActionsFailure(jobId, new[]
 ```
 
 - The job gets `StartActionsFailedJobValidationError` (`J107`) and the resource nodes of the failing resources are flagged. The job stays Confirmed, so an operator can fix the resource and start the job manually.
-- A job update keeps `J107`. `SyncToJob` keeps it while one of the job's resources is still unavailable (`J101`–`J104`, `J106`) and removes it once they are all available again. The transition of the job to running removes it as well. The node flags it raised follow the same lifetime.
+- A job update keeps `J107`. `SyncToJob` keeps it while one of the job's resources is still unavailable (`J000`–`J104`, `J106`) and removes it once they are all available again. The transition of the job to running removes it as well. The node flags it raised follow the same lifetime.
+- `J107` only applies to a job that hasn't started yet. A report for a job that is no longer Confirmed (SRM runs the script asynchronously, so the job can have been started or canceled meanwhile) is ignored and logged, and the validation drops `J107` from a job that is running, completed or canceled.
+- While `J107` is kept, every flagged resource node keeps its flag, also a node that was flagged for another reason that has resolved meanwhile; those flags clear together with `J107`.
 - Reservations saved by an older version get the event on their next save that changes the reservation, or when they are confirmed.
 
 ## Eligible Resources

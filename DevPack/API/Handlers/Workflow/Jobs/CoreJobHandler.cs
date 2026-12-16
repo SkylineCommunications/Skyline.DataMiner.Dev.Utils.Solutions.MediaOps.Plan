@@ -526,6 +526,10 @@
 
 				var reservation = moveReservation(mapping.Reservation);
 
+				// A manual start makes SRM run the start actions right away, so a reservation that was saved before the
+				// start actions failure event existed gets it here as well.
+				SyncStartActionsFailureEvent(reservation);
+
 				toUpdate.Add(reservation);
 				domJobsByReservationId[reservation.ID] = mapping.Job;
 			}
@@ -791,6 +795,17 @@
 
 				if (mapping.Reservation.Status == reservationStatus || statusesToKeep.Contains(mapping.Reservation.Status))
 				{
+					// A reservation that is already Confirmed (for example by an earlier confirm whose job transition failed)
+					// still gets the start actions failure event when it was saved before that event existed.
+					if (reservationStatus == Skyline.DataMiner.Net.Messages.ReservationStatus.Confirmed
+						&& mapping.Reservation.Status == Skyline.DataMiner.Net.Messages.ReservationStatus.Confirmed
+						&& SyncStartActionsFailureEvent(mapping.Reservation))
+					{
+						toUpdate.Add(mapping.Reservation);
+						domJobsByReservationId[mapping.Reservation.ID] = mapping.Job;
+						continue;
+					}
+
 					ReportSuccess(mapping.Job);
 					continue;
 				}

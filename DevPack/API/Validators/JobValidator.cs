@@ -102,11 +102,17 @@
 		}
 
 		// A start actions failure is reported by the Resource Manager, not detected by the validation, so the error that is
-		// already on the job is kept as long as one of its resources is still unavailable (or the validation failed).
+		// already on the job is kept as long as one of its resources is still unavailable (or the validation failed). A job
+		// that is running, completed or canceled no longer has a pending start, so the error is dropped for those jobs (for
+		// example when its removal failed on the transition to running).
 		private static void KeepStartActionsFailureWhileUnresolved(JobValidationResult result)
 		{
 			var existing = result.Job.Errors.FirstOrDefault(error => error.Code == StartActionsFailedJobValidationError.ErrorCode);
-			if (existing == null || !StartActionsFailureBlockingErrorCodes.Any(result.HasError))
+			if (existing == null
+				|| result.Job.State == JobState.Running
+				|| result.Job.State == JobState.Completed
+				|| result.Job.State == JobState.Canceled
+				|| !StartActionsFailureBlockingErrorCodes.Any(result.HasError))
 			{
 				return;
 			}
