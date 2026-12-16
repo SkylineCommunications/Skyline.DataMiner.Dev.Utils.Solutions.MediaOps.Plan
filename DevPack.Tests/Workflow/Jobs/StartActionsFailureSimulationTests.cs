@@ -16,6 +16,7 @@
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation;
+	using Skyline.DataMiner.Utils.DOM.Extensions;
 
 	using PlanResource = Skyline.DataMiner.Solutions.MediaOps.Plan.API.Resource;
 	using ResourcePool = Skyline.DataMiner.Solutions.MediaOps.Plan.API.ResourcePool;
@@ -404,6 +405,70 @@
 			Assert.IsFalse(result.Job.Errors.Any(x => x.Code == StartActionsFailedJobValidationError.ErrorCode));
 			Assert.IsTrue(result.Job.Errors.Any(x => x.Code == "CUSTOM1"), "Expected an error that isn't owned by MediaOps to stay.");
 			Assert.IsFalse(result.Job.NodeGraph.Nodes.OfType<JobResourceNode>().Single().HasError);
+		}
+
+		[TestMethod]
+		public void ReportStartActionsFailure_ConcurrentStatusChangeOnce_RetriesAndKeepsUnrelatedData()
+		{
+			var setup = new TestSetup();
+			var encoder = setup.CreateElementResource("Encoder");
+			var job = setup.Api.Jobs.Confirm(setup.Api.Jobs.SaveAsTentative(setup.CreateJob(encoder)));
+
+			setup.Counter.RejectionReason = DomInstanceError.Reason.StatusChangeNotAllowedForNormalUpdate;
+			setup.Counter.RejectDomInstanceWrite = instance => instance.ID.Id == job.Id && setup.Counter.RejectedDomInstanceWrites == 0;
+
+			setup.CountingApi.Jobs.ReportStartActionsFailure(job.Id, [new StartActionsFailure("ResourceElementNotActive", encoder.CoreResourceId)]);
+
+			Assert.AreEqual(1, setup.Counter.RejectedDomInstanceWrites, "Expected the first write to be rejected.");
+			var stored = setup.Api.Jobs.Read(job.Id);
+			Assert.IsTrue(stored.Errors.Any(x => x.Code == StartActionsFailedJobValidationError.ErrorCode), "Expected the retry to save the error.");
+			Assert.IsTrue(stored.NodeGraph.Nodes.OfType<JobResourceNode>().Single().HasError);
+			Assert.AreEqual(job.Name, stored.Name);
+			Assert.AreEqual(job.Start, stored.Start);
+		}
+
+		[DataTestMethod]
+		[DataRow(false, DisplayName = "Not retryable")]
+		[DataRow(true, DisplayName = "Retries exhausted")]
+		public void ReportStartActionsFailure_WriteRejected_ThrowsAndLeavesTheJobUnchanged(bool statusChange)
+		{
+			var setup = new TestSetup();
+			var encoder = setup.CreateElementResource("Encoder");
+			var job = setup.Api.Jobs.Confirm(setup.Api.Jobs.SaveAsTentative(setup.CreateJob(encoder)));
+
+			setup.Counter.RejectionReason = statusChange ? DomInstanceError.Reason.StatusChangeNotAllowedForNormalUpdate : (DomInstanceError.Reason?)null;
+			setup.Counter.RejectDomInstanceWrite = instance => instance.ID.Id == job.Id;
+
+			Assert.ThrowsException<MediaOpsException>(() =>
+				setup.CountingApi.Jobs.ReportStartActionsFailure(job.Id, [new StartActionsFailure("ResourceElementNotActive", encoder.CoreResourceId)]));
+
+			Assert.AreEqual(statusChange ? 3 : 1, setup.Counter.RejectedDomInstanceWrites, "Expected only a status change to be retried, a limited number of times.");
+			var stored = setup.Api.Jobs.Read(job.Id);
+			Assert.IsFalse(stored.Errors.Any(x => x.Code == StartActionsFailedJobValidationError.ErrorCode));
+			Assert.IsFalse(stored.NodeGraph.Nodes.OfType<JobResourceNode>().Single().HasError);
+		}
+
+		[TestMethod]
+		public void ReportStartActionsFailure_OnlyWritesTheErrorNodeStatesAndActionNeeded()
+		{
+			var setup = new TestSetup();
+			var encoder = setup.CreateElementResource("Encoder");
+			var job = setup.Api.Jobs.Confirm(setup.Api.Jobs.SaveAsTentative(setup.CreateJob(encoder)));
+
+			// An optional field that a full write of the job would fill in (from the job's pre-roll start).
+			var domHelper = ((MediaOpsPlanApi)setup.Api).DomHelpers.SlcWorkflowHelper;
+			var domJob = domHelper.GetJobs([job.Id]).Single();
+			domJob.JobInfo.Preroll = null;
+			domHelper.DomHelper.DomInstances.TryCreateOrUpdateInBatches([domJob.ToInstance()], out _);
+			Assert.IsNull(domHelper.GetJobs([job.Id]).Single().JobInfo.Preroll, "Expected the seeded field to be unset.");
+
+			setup.Api.Jobs.ReportStartActionsFailure(job.Id, [new StartActionsFailure("ResourceElementNotActive", encoder.CoreResourceId)]);
+
+			var stored = domHelper.GetJobs([job.Id]).Single();
+			Assert.IsNull(stored.JobInfo.Preroll, "Expected the report not to write fields it doesn't change.");
+			Assert.IsTrue(stored.Errors.Any(x => x.ErrorCode == StartActionsFailedJobValidationError.ErrorCode));
+			Assert.AreEqual(Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcWorkflow.SlcWorkflowIds.Enums.Resourceselectstate.Error, stored.Nodes.Single().ResourceSelectState);
+			Assert.AreEqual(true, stored.JobInfo.ActionNeeded);
 		}
 
 		private sealed class TestSetup
