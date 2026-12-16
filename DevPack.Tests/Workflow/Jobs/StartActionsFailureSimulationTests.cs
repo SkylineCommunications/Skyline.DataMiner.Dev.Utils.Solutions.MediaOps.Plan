@@ -346,7 +346,9 @@
 
 		[DataTestMethod]
 		[DataRow(GenericJobValidationError.ErrorCode)]
+		[DataRow(DomResourceNotFoundJobValidationError.ErrorCode)]
 		[DataRow(CoreResourceNotFoundJobValidationError.ErrorCode)]
+		[DataRow(DomResourceInvalidJobValidationError.ErrorCode)]
 		[DataRow(CoreResourceUnavailableJobValidationError.ErrorCode)]
 		[DataRow(ResourceElementUnavailableJobValidationError.ErrorCode)]
 		public void SyncToJob_BlockingErrorRemains_KeepsTheOriginalErrorAndNodeFlag(string blockingErrorCode)
@@ -369,6 +371,17 @@
 
 				case CoreResourceNotFoundJobValidationError.ErrorCode:
 					setup.ResourceManagerHelper.RemoveResources(new Skyline.DataMiner.Net.Messages.Resource(encoder.CoreResourceId));
+					break;
+
+				// The API refuses to delete or deprecate a booked resource, so these states are set on the DOM directly.
+				case DomResourceNotFoundJobValidationError.ErrorCode:
+					setup.ResourceStudioDomHelper.DomInstances.Delete(setup.ReadResourceDomInstance(encoder.Id));
+					break;
+
+				case DomResourceInvalidJobValidationError.ErrorCode:
+					setup.ResourceStudioDomHelper.DomInstances.DoStatusTransition(
+						setup.ReadResourceDomInstance(encoder.Id).ID,
+						Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcResource_Studio.SlcResource_StudioIds.Behaviors.Resource_Behavior.Transitions.Complete_To_Deprecated);
 					break;
 
 				case CoreResourceUnavailableJobValidationError.ErrorCode:
@@ -425,6 +438,13 @@
 			}
 
 			public SimulatedDms Dms { get; }
+
+			public DomHelper ResourceStudioDomHelper => ((MediaOpsPlanApi)Api).DomHelpers.SlcResourceStudioHelper.DomHelper;
+
+			public DomInstance ReadResourceDomInstance(Guid resourceId)
+			{
+				return ResourceStudioDomHelper.DomInstances.Read(DomInstanceExposers.Id.Equal(new DomInstanceId(resourceId))).Single();
+			}
 
 			public IMediaOpsPlanApi Api { get; }
 
