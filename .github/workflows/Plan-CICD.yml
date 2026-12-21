@@ -283,7 +283,7 @@ jobs:
         run: dotnet nuget add source "https://nuget.pkg.github.com/SkylineCommunications/index.json" --name github --username USERNAME --password "$env:GH_TOKEN" --store-password-in-clear-text
 
       - name: Install QAOps CLI
-        run: dotnet tool install --global Skyline.DataMiner.QAOps --version 3.0.6 --add-source https://api.nuget.org/v3/index.json
+        run: dotnet tool install --global Skyline.DataMiner.QAOps --add-source https://api.nuget.org/v3/index.json
 
       - name: Build Test Package
         id: package
