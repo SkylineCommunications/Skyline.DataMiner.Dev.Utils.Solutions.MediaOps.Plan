@@ -309,6 +309,37 @@
 		}
 
 		[TestMethod]
+		public void Validate_ElementReadFailsInJobWithAnotherStoppedElement_KeepsTheStoredError()
+		{
+			var setup = new TestSetup();
+			var failingElement = setup.AddElement("Failing element");
+			var stoppedElement = setup.AddElement("Stopped element");
+			var encoder = setup.CreateElementResource("Encoder", failingElement);
+			var decoder = setup.CreateElementResource("Decoder", stoppedElement);
+			var job = setup.CreateJob(encoder, decoder);
+
+			failingElement.State = ElementState.Stopped;
+			stoppedElement.State = ElementState.Stopped;
+			job = setup.ValidateAndSync(job);
+			var storedError = job.Errors.Single(x => x.Code == ResourceElementUnavailableJobValidationError.ErrorCode).Message;
+			StringAssert.Contains(storedError, "'Encoder'");
+			StringAssert.Contains(storedError, "'Decoder'");
+
+			setup.Counter.FailNextMessageWhen = message => message is GetElementByIDMessage read && read.ElementID == failingElement.ElementId;
+			var result = setup.CountingApi.Jobs.Validate([setup.CountingApi.Jobs.Read(job.Id)]).Single();
+			Assert.IsTrue(setup.Counter.FailureTriggered, "Expected the element read to fail.");
+			Assert.IsTrue(result.HasError(GenericJobValidationError.ErrorCode));
+
+			result.SyncToJob();
+			Assert.AreEqual(
+				storedError,
+				result.Job.Errors.Single(x => x.Code == ResourceElementUnavailableJobValidationError.ErrorCode).Message,
+				"Expected a failed validation not to drop the resource whose element couldn't be read from the stored error.");
+			Assert.IsTrue(result.Job.Errors.Any(x => x.Code == GenericJobValidationError.ErrorCode));
+			Assert.IsTrue(result.Job.NodeGraph.Nodes.OfType<JobResourceNode>().All(x => x.HasError));
+		}
+
+		[TestMethod]
 		public void Update_OneOfTwoElementsRecovered_ReplacesTheErrorWithTheRemainingResource()
 		{
 			var setup = new TestSetup();
