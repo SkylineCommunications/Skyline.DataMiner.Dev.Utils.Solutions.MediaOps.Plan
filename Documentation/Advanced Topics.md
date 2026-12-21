@@ -427,7 +427,7 @@ api.Jobs.SetOrchestrationState(jobId, new OrchestrationUpdateDetails
 
 - A resource linked to an element (element and virtual function resources) whose element is paused, stopped, in error or no longer exists is reported with `ResourceElementUnavailableJobValidationError` (`J106`). One error lists every affected resource, the resource nodes are flagged (`JobResourceNode.HasError`) and their IDs are in `result.ElementUnavailableNodeIds`. The element states are read from the DataMiner System on every validation.
 - A job update clears the error and the node flags once the element is available again, but never raises them; only a validation does. A save therefore only reads the elements of the flagged nodes of a job that reports `J106`, so ordinary saves don't read element states. When some of those elements recovered, the save replaces `J106` by one that only lists the resources that are still unavailable.
-- When an element can't be read (other than because it doesn't exist), only the jobs that use that element report `GenericJobValidationError` (`J000`). `SyncToJob` then keeps the existing errors and node flags of such a job, as the validation couldn't establish that they are resolved.
+- When an element can't be read (other than because it doesn't exist), only the jobs that use that element report `GenericJobValidationError` (`J000`). `SyncToJob` then only adds error codes the job doesn't have yet and keeps the existing errors (including their messages) and node flags of such a job, as the validation couldn't establish that they changed.
 
 ### Start actions failures
 

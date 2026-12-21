@@ -44,25 +44,27 @@
 
 		/// <summary>Synchronizes validation errors and quarantined resource-node states to the job.</summary>
 		/// <remarks>
-		/// When the validation itself failed (<see cref="GenericJobValidationError"/>), the errors it produced are added, but
-		/// existing errors and node flags are kept, as the validation couldn't establish that they are resolved.
+		/// When the validation itself failed (<see cref="GenericJobValidationError"/>), only error codes the job doesn't have
+		/// yet are added; existing errors and node flags are kept, as the validation couldn't establish that they changed.
 		/// </remarks>
 		/// <returns><see langword="true"/> when the job changed; otherwise, <see langword="false"/>.</returns>
 		public bool SyncToJob()
 		{
 			var changed = false;
 			var existingErrors = Job.Errors.ToDictionary(error => error.Code, StringComparer.Ordinal);
+			var validationFailed = HasError(GenericJobValidationError.ErrorCode);
 
 			foreach (var error in errors.Values)
 			{
-				if (!existingErrors.TryGetValue(error.Code, out var existing) || !existing.Equals(error))
+				if (!existingErrors.TryGetValue(error.Code, out var existing)
+					|| (!existing.Equals(error) && (!validationFailed || error.Code == GenericJobValidationError.ErrorCode)))
 				{
 					Job.AddError(error);
 					changed = true;
 				}
 			}
 
-			if (HasError(GenericJobValidationError.ErrorCode))
+			if (validationFailed)
 			{
 				return SyncNodeErrorStates(node => node.HasError || quarantinedNodeIds.Contains(node.Id) || elementUnavailableNodeIds.Contains(node.Id)) || changed;
 			}
