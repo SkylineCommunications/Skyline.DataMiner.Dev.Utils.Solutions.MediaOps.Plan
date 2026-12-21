@@ -105,7 +105,7 @@
 				.Select(id => id.Value)
 				.Distinct()
 				.ToList();
-			var elements = GetElements(elementIds);
+			var elements = GetElements(elementIds, out var failedElementReads);
 
 			var reservationsByJob = GetReservationsByJob(jobs);
 
@@ -122,7 +122,7 @@
 			var connectedObjects = jobs.SelectMany(job => FlowRuleEvaluator.GetConnectedObjects(job.NodeGraph)).Distinct().ToList();
 			var flowRulesByOwner = FlowRuleEvaluationHandler.ReadByOwner(planApi, connectedObjects);
 
-			return new ValidationContext(now, resources, coreResources, elements, ChecksElement, reservationsByJob, virtualSignalGroupsById, liveIsInstalled, new ReferenceDefinitionCache(planApi), flowRulesByOwner);
+			return new ValidationContext(now, resources, coreResources, elements, failedElementReads, ChecksElement, reservationsByJob, virtualSignalGroupsById, liveIsInstalled, new ReferenceDefinitionCache(planApi), flowRulesByOwner);
 		}
 
 		private bool ChecksElement(Job job, JobResourceNode node)
@@ -131,10 +131,12 @@
 				|| (node.HasError && job.Errors.Any(error => error.Code == ResourceElementUnavailableJobValidationError.ErrorCode));
 		}
 
-		// One request per element; an element that doesn't exist (anymore) is left out, so it's reported as not found.
-		private IReadOnlyDictionary<DmsElementId, IDmsElement> GetElements(IReadOnlyCollection<DmsElementId> elementIds)
+		// One request per element; an element that doesn't exist (anymore) is left out, so it's reported as not found. Any
+		// other failure is kept per element, so only the jobs that use that element fail their validation.
+		private IReadOnlyDictionary<DmsElementId, IDmsElement> GetElements(IReadOnlyCollection<DmsElementId> elementIds, out IReadOnlyDictionary<DmsElementId, Exception> failedReads)
 		{
 			var elements = new Dictionary<DmsElementId, IDmsElement>();
+			var failures = new Dictionary<DmsElementId, Exception>();
 			foreach (var elementId in elementIds)
 			{
 				try
@@ -145,8 +147,13 @@
 				{
 					// Reported as not found.
 				}
+				catch (Exception exception)
+				{
+					failures[elementId] = exception;
+				}
 			}
 
+			failedReads = failures;
 			return elements;
 		}
 
@@ -203,10 +210,18 @@
 					result.SetError(new DomResourceInvalidJobValidationError($"Resource '{resource.Name}' is not in complete state"));
 				}
 
-				if (context.ChecksElement(job, node) && TryGetElementUnavailableReason(resource, context, out var reason))
+				if (context.ChecksElement(job, node))
 				{
-					unavailableElements[resource.Id] = $"'{resource.Name}' ({reason})";
-					result.AddElementUnavailableNodeId(node.Id);
+					var elementId = GetLinkedElementId(resource);
+					if (elementId.HasValue && context.FailedElementReads.TryGetValue(elementId.Value, out var readFailure))
+					{
+						result.SetError(new GenericJobValidationError(readFailure));
+					}
+					else if (TryGetElementUnavailableReason(resource, context, out var reason))
+					{
+						unavailableElements[resource.Id] = $"'{resource.Name}' ({reason})";
+						result.AddElementUnavailableNodeId(node.Id);
+					}
 				}
 
 				if (resource.CoreResourceId == Guid.Empty)
@@ -731,6 +746,7 @@
 				IReadOnlyDictionary<Guid, Resource> resources,
 				IReadOnlyDictionary<Guid, CoreResource> coreResources,
 				IReadOnlyDictionary<DmsElementId, IDmsElement> elements,
+				IReadOnlyDictionary<DmsElementId, Exception> failedElementReads,
 				Func<Job, JobResourceNode, bool> checksElement,
 				IReadOnlyDictionary<Job, ReservationInstance> reservationsByJob,
 				IDictionary<Guid, LiveVirtualSignalGroup> virtualSignalGroups,
@@ -742,6 +758,7 @@
 				Resources = resources;
 				CoreResources = coreResources;
 				Elements = elements;
+				FailedElementReads = failedElementReads;
 				ChecksElement = checksElement;
 				ReservationsByJob = reservationsByJob;
 				VirtualSignalGroups = virtualSignalGroups;
@@ -754,6 +771,7 @@
 			public IReadOnlyDictionary<Guid, Resource> Resources { get; }
 			public IReadOnlyDictionary<Guid, CoreResource> CoreResources { get; }
 			public IReadOnlyDictionary<DmsElementId, IDmsElement> Elements { get; }
+			public IReadOnlyDictionary<DmsElementId, Exception> FailedElementReads { get; }
 			public Func<Job, JobResourceNode, bool> ChecksElement { get; }
 			public IReadOnlyDictionary<Job, ReservationInstance> ReservationsByJob { get; }
 			public IDictionary<Guid, LiveVirtualSignalGroup> VirtualSignalGroups { get; }
