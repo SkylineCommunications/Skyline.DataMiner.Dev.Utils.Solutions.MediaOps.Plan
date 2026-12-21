@@ -265,6 +265,79 @@
 		}
 
 		[TestMethod]
+		public void Validate_ElementReadFailsForOneJob_OnlyThatJobFailsAndBothKeepTheirElementErrors()
+		{
+			var setup = new TestSetup();
+			var failingElement = setup.AddElement("Failing element");
+			var otherElement = setup.AddElement("Other element");
+			var failingJob = setup.CreateJob(setup.CreateElementResource("Encoder", failingElement));
+			var otherJob = setup.CreateJob(setup.CreateElementResource("Decoder", otherElement));
+
+			failingElement.State = ElementState.Stopped;
+			otherElement.State = ElementState.Stopped;
+			setup.ValidateAndSync(failingJob);
+			setup.ValidateAndSync(otherJob);
+
+			setup.Counter.FailNextMessageWhen = message => message is GetElementByIDMessage read && read.ElementID == failingElement.ElementId;
+			var results = setup.CountingApi.Jobs.Validate([setup.CountingApi.Jobs.Read(failingJob.Id), setup.CountingApi.Jobs.Read(otherJob.Id)]);
+			Assert.IsTrue(setup.Counter.FailureTriggered, "Expected the element read to fail.");
+
+			var failingResult = results.Single(x => x.Job.Id == failingJob.Id);
+			Assert.IsTrue(failingResult.HasError(GenericJobValidationError.ErrorCode), "Expected the job that uses the failing element to report the failed validation.");
+			Assert.IsFalse(results.Single(x => x.Job.Id == otherJob.Id).HasError(GenericJobValidationError.ErrorCode), "Expected a job that doesn't use the failing element not to fail its validation.");
+
+			failingResult.SyncToJob();
+			Assert.IsTrue(failingResult.Job.Errors.Any(x => x.Code == ResourceElementUnavailableJobValidationError.ErrorCode), "Expected a failed validation not to remove the existing error.");
+			Assert.IsTrue(failingResult.Job.NodeGraph.Nodes.OfType<JobResourceNode>().Single().HasError, "Expected a failed validation not to clear the existing node flag.");
+			setup.Api.Jobs.Update(failingResult.Job);
+
+			var otherResult = results.Single(x => x.Job.Id == otherJob.Id);
+			if (otherResult.SyncToJob())
+			{
+				setup.Api.Jobs.Update(otherResult.Job);
+			}
+
+			var storedOther = setup.Api.Jobs.Read(otherJob.Id);
+			Assert.IsFalse(storedOther.Errors.Any(x => x.Code == GenericJobValidationError.ErrorCode));
+			Assert.IsTrue(storedOther.Errors.Any(x => x.Code == ResourceElementUnavailableJobValidationError.ErrorCode));
+			Assert.IsTrue(storedOther.NodeGraph.Nodes.OfType<JobResourceNode>().Single().HasError);
+
+			// The save revalidates the flagged node with a read that works again, so it keeps the error and the flag.
+			var storedFailing = setup.Api.Jobs.Read(failingJob.Id);
+			Assert.IsTrue(storedFailing.Errors.Any(x => x.Code == ResourceElementUnavailableJobValidationError.ErrorCode));
+			Assert.IsTrue(storedFailing.NodeGraph.Nodes.OfType<JobResourceNode>().Single().HasError);
+		}
+
+		[TestMethod]
+		public void Update_OneOfTwoElementsRecovered_ReplacesTheErrorWithTheRemainingResource()
+		{
+			var setup = new TestSetup();
+			var recoveringElement = setup.AddElement("Recovering element");
+			var stoppedElement = setup.AddElement("Stopped element");
+			var encoder = setup.CreateElementResource("Encoder", recoveringElement);
+			var decoder = setup.CreateElementResource("Decoder", stoppedElement);
+			var job = setup.CreateJob(encoder, decoder);
+
+			recoveringElement.State = ElementState.Stopped;
+			stoppedElement.State = ElementState.Stopped;
+			job = setup.ValidateAndSync(job);
+			StringAssert.Contains(job.Errors.Single(x => x.Code == ResourceElementUnavailableJobValidationError.ErrorCode).Message, "'Encoder'");
+
+			recoveringElement.State = ElementState.Active;
+			var read = setup.Api.Jobs.Read(job.Id);
+			read.Name = "Renamed";
+			setup.Api.Jobs.Update(read);
+
+			var stored = setup.Api.Jobs.Read(job.Id);
+			Assert.AreEqual(
+				"Resources linked to an unavailable element: 'Decoder' (element 'Stopped element' is Stopped).",
+				stored.Errors.Single(x => x.Code == ResourceElementUnavailableJobValidationError.ErrorCode).Message);
+			var hasErrorByResource = stored.NodeGraph.Nodes.OfType<JobResourceNode>().ToDictionary(x => x.ResourceId, x => x.HasError);
+			Assert.IsFalse(hasErrorByResource[encoder.Id]);
+			Assert.IsTrue(hasErrorByResource[decoder.Id]);
+		}
+
+		[TestMethod]
 		public void Validate_UnmanagedResource_IsNotCheckedForAnElement()
 		{
 			var setup = new TestSetup();

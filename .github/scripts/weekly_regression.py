@@ -108,7 +108,7 @@ def gate_record(run_id, attempt):
 
 
 def qaops_outcome(result):
-    # CLI 3.0.6 also reports TESTSFAILED for setup failures. The DevPack package publishes
+    # TESTSFAILED alone cannot confirm an MSTest failure. The package publishes both
     # individual MSTest outcomes and a separate row when the test assembly finishes.
     execution = set()
     tests = set()
