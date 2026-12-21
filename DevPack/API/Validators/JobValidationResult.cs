@@ -43,6 +43,10 @@
 		}
 
 		/// <summary>Synchronizes validation errors and quarantined resource-node states to the job.</summary>
+		/// <remarks>
+		/// When the validation itself failed (<see cref="GenericJobValidationError"/>), the errors it produced are added, but
+		/// existing errors and node flags are kept, as the validation couldn't establish that they are resolved.
+		/// </remarks>
 		/// <returns><see langword="true"/> when the job changed; otherwise, <see langword="false"/>.</returns>
 		public bool SyncToJob()
 		{
@@ -56,6 +60,11 @@
 					Job.AddError(error);
 					changed = true;
 				}
+			}
+
+			if (HasError(GenericJobValidationError.ErrorCode))
+			{
+				return SyncNodeErrorStates(node => node.HasError || quarantinedNodeIds.Contains(node.Id) || elementUnavailableNodeIds.Contains(node.Id)) || changed;
 			}
 
 			foreach (var error in existingErrors.Values.Where(error => JobValidationError.MediaOpsOwnedErrorCodes.Contains(error.Code) && !errors.ContainsKey(error.Code)))
@@ -83,6 +92,17 @@
 			foreach (var error in Job.Errors.Where(error => clearableCodes.Contains(error.Code) && !errors.ContainsKey(error.Code)).ToArray())
 			{
 				Job.RemoveError(error.Code);
+				changed = true;
+			}
+
+			// The update rechecks the elements of the flagged nodes, so an existing J106 is replaced by the rechecked one,
+			// which no longer lists the resources whose element recovered. A J106 is never added here.
+			var existingElementError = Job.Errors.FirstOrDefault(error => error.Code == ResourceElementUnavailableJobValidationError.ErrorCode);
+			if (existingElementError != null
+				&& errors.TryGetValue(ResourceElementUnavailableJobValidationError.ErrorCode, out var recheckedElementError)
+				&& !existingElementError.Equals(recheckedElementError))
+			{
+				Job.AddError(recheckedElementError);
 				changed = true;
 			}
 
