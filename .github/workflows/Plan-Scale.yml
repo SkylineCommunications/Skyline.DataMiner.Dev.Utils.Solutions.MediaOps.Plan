@@ -16,6 +16,14 @@ permissions:
 jobs:
   scale:
     runs-on: windows-latest
+    # Share the target lock with both regression jobs in Plan-CICD.yml.
+    concurrency:
+      group: >-
+        ${{ inputs.target_env == 'MediaOps RT' &&
+            'mediaops-rt-regression' || format('mediaops-regression-{0}',
+              inputs.target_env) }}
+      cancel-in-progress: false
+      queue: max
     environment: ${{ inputs.target_env }}
     env:
       PACKAGE_VERSION: ${{ format('0.{0}.{1}', github.run_number, github.run_attempt) }}
@@ -42,6 +50,7 @@ jobs:
           -p:Version=$env:PACKAGE_VERSION -p:DefineConstants=CI -p:GenerateDataMinerPackage=true
 
       - name: Run scale benchmark
+        timeout-minutes: 360
         env:
           QAOPS_TOKEN: ${{ secrets.QAOPS_TOKEN }}
           QAOPS_TEST_SUITE_ID: ${{ vars.QAOPS_TEST_SUITE_ID }}
