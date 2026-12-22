@@ -10,7 +10,7 @@
 		<!-- Only the manual Plan Scale workflow builds this package. -->
 		<GenerateDataMinerPackage>false</GenerateDataMinerPackage>
 		<MinimumRequiredDmVersion>10.6.11</MinimumRequiredDmVersion>
-		<Version>0.1.8</Version>
+		<Version>0.1.11</Version>
 		<VersionComment>MediaOps Plan scale tests</VersionComment>
 		<CatalogPublishKeyName>skyline:sdk:dataminertoken</CatalogPublishKeyName>
 		<CatalogDefaultDownloadKeyName>skyline:sdk:dataminertoken</CatalogDefaultDownloadKeyName>

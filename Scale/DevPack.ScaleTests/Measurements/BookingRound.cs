@@ -8,55 +8,70 @@ namespace DevPack.ScaleTests.Measurements
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
 	using Skyline.DataMiner.Utils.PerformanceAnalyzer;
-	using Skyline.DataMiner.Utils.PerformanceAnalyzer.Loggers;
-	using Skyline.DataMiner.Utils.PerformanceAnalyzer.Models;
 
 	/// <summary>
-	/// Measures a tentative booking and its individual Plan calls, excluding job deletion.
+	/// Times the dashboard batch read separately from a complete booking and its individual calls.
 	/// </summary>
-	internal sealed class BookingRound : IPerformanceLogger
+	internal sealed class BookingRound
 	{
 		private readonly IMediaOpsPlanApi api;
-		private readonly BookingSelection selection;
+		private readonly PerformanceTracker measurement;
 		private readonly List<Attempt> attempts;
 		private PerformanceTracker booking = null!;
-		private PerformanceData timing = null!;
 		private string? activeCall;
 
-		internal BookingRound(IMediaOpsPlanApi api, BookingSelection selection, List<Attempt> attempts)
+		internal BookingRound(IMediaOpsPlanApi api, PerformanceTracker measurement, List<Attempt> attempts)
 		{
 			this.api = api;
-			this.selection = selection;
+			this.measurement = measurement;
 			this.attempts = attempts;
 		}
 
-		internal void Run(string level, string phase, int rounds)
+		internal void Run(string level, int round, BookingSelection selection, IReadOnlyCollection<Guid> jobIds)
 		{
-			for (int round = 1; round <= rounds; round++)
+			ReadBatch(level, round, jobIds);
+			Book(level, round, selection);
+		}
+
+		private void ReadBatch(string level, int round, IReadOnlyCollection<Guid> jobIds)
+		{
+			string? error = null;
+			var batch = new PerformanceTracker(measurement, "Plan", "Jobs.Read (batch)");
+			try
 			{
-				Book(level, phase, round);
+				Job[] jobs;
+				using (batch)
+				{
+					jobs = api.Jobs.Read(jobIds).ToArray();
+				}
+
+				ScaleFailure.Require(jobs.Length == jobIds.Count, $"Expected {jobIds.Count} seeded jobs, received {jobs.Length}.");
 			}
+			catch (Exception exception) when (exception is MediaOpsException or MediaOpsBulkException or ScaleFailure)
+			{
+				error = exception.Message;
+			}
+
+			attempts.Add(new Attempt(level, round, batch.TrackedMethod, error));
 		}
 
-		void IPerformanceLogger.Report(List<PerformanceData> data)
-		{
-			timing = data.Single();
-		}
-
-		private void Book(string level, string phase, int round)
+		private void Book(string level, int round, BookingSelection selection)
 		{
 			Job? job = null;
 			string? error = null;
+			activeCall = null;
+
 			try
 			{
-				using (booking = new PerformanceTracker(new PerformanceCollector(this), "Plan", "Booking.Tentative"))
+				using (booking = new PerformanceTracker(measurement, "Plan", "Booking.Confirmed"))
 				{
-					SelectResources();
-					job = PrepareJob($"SCALETEST {level} {phase} {round}");
+					SelectResources(selection);
+					job = PrepareJob(selection, $"SCALETEST {level} {round}");
 
 					var draft = Call("Jobs.Create", () => api.Jobs.Create(job));
-					Call("Jobs.SaveAsTentative", () => api.Jobs.SaveAsTentative(draft), saved => saved.State == JobState.Tentative);
-					Call("Jobs.Read", () => api.Jobs.Read(job.Id), stored => stored.State == JobState.Tentative);
+					var tentative = Call("Jobs.SaveAsTentative", () => api.Jobs.SaveAsTentative(draft), saved => saved.State == JobState.Tentative);
+					Call("Jobs.Confirm", () => api.Jobs.Confirm(tentative), saved => saved.State == JobState.Confirmed);
+					Call("Jobs.Read", () => api.Jobs.Read(job.Id), stored => stored.State == JobState.Confirmed);
 				}
 			}
 			catch (Exception exception) when (exception is MediaOpsException or MediaOpsBulkException or ScaleFailure)
@@ -71,16 +86,16 @@ namespace DevPack.ScaleTests.Measurements
 				}
 			}
 
-			foreach (var call in timing.SubMethods)
+			foreach (var call in booking.TrackedMethod.SubMethods)
 			{
 				string? callError = call.MethodName == activeCall ? error : null;
-				attempts.Add(new Attempt(level, phase, round, call, callError));
+				attempts.Add(new Attempt(level, round, call, callError));
 			}
 
-			attempts.Add(new Attempt(level, phase, round, timing, error));
+			attempts.Add(new Attempt(level, round, booking.TrackedMethod, error));
 		}
 
-		private void SelectResources()
+		private void SelectResources(BookingSelection selection)
 		{
 			var ids = selection.ResourceIds;
 			Call("Resources.Read", () => api.Resources.Read(ids).ToArray(), resources => resources.Length == ids.Length);
@@ -96,7 +111,7 @@ namespace DevPack.ScaleTests.Measurements
 				eligible => ids.All(eligible.Contains));
 		}
 
-		private Job PrepareJob(string name)
+		private Job PrepareJob(BookingSelection selection, string name)
 		{
 			var complete = WorkflowExposers.State.Equal(WorkflowState.Complete);
 			var workflows = Call("Workflows.Read", () => api.Workflows.Read(complete).ToArray());

@@ -48,7 +48,8 @@ namespace DevPack.ScaleTests.ScaleUp
 		public void Write(IReadOnlyCollection<Job> jobs)
 		{
 			var drafts = api.Jobs.Create(jobs);
-			api.Jobs.SaveAsTentative(drafts);
+			var tentative = api.Jobs.SaveAsTentative(drafts);
+			api.Jobs.Confirm(tentative);
 		}
 	}
 }

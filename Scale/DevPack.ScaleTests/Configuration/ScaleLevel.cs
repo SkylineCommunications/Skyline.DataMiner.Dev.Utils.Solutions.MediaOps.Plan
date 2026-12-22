@@ -1,11 +1,10 @@
 namespace DevPack.ScaleTests.Configuration
 {
 	/// <summary>
-	/// Defines the cumulative workload and how often to measure it.
+	/// Sets the dataset size and the resource node counts shared by jobs and workflows.
 	/// </summary>
 	internal sealed class ScaleLevel
 	{
-		internal const int WarmupRounds = 10;
 		internal const int MeasuredRounds = 200;
 		internal const int SlotMinutes = 10;
 
@@ -14,35 +13,35 @@ namespace DevPack.ScaleTests.Configuration
 			new ScaleLevel()
 			{
 				Name = "Low",
-				Resources = 100,
+				Resources = 10,
 				Pools = 5,
-				Workflows = 5,
-				Capabilities = 5,
-				Capacities = 5,
-				Jobs = 10,
-				NodesPerNewJob = [3],
+				Workflows = 1,
+				Capabilities = 1,
+				Capacities = 1,
+				Jobs = 2,
+				NodeCounts = [3],
 			},
 			new ScaleLevel()
 			{
 				Name = "Medium",
-				Resources = 1000,
-				Pools = 8,
-				Workflows = 25,
+				Resources = 5000,
+				Pools = 50,
+				Workflows = 50,
 				Capabilities = 10,
 				Capacities = 5,
-				Jobs = 50,
-				NodesPerNewJob = [7, 8],
+				Jobs = 1000,
+				NodeCounts = [7, 8, 9],
 			},
 			new ScaleLevel()
 			{
 				Name = "High",
-				Resources = 2000,
-				Pools = 10,
+				Resources = 10000,
+				Pools = 100,
 				Workflows = 100,
 				Capabilities = 20,
 				Capacities = 10,
-				Jobs = 100,
-				NodesPerNewJob = [15],
+				Jobs = 2000,
+				NodeCounts = [10, 11, 12, 13, 14, 15],
 			},
 		];
 
@@ -60,6 +59,8 @@ namespace DevPack.ScaleTests.Configuration
 
 		public int Jobs { get; private set; }
 
-		public int[] NodesPerNewJob { get; private set; } = [];
+		public int WorkflowJobs => Jobs / 2;
+
+		public int[] NodeCounts { get; private set; } = [];
 	}
 }

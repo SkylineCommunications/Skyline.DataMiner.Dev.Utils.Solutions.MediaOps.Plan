@@ -7,10 +7,9 @@ namespace DevPack.ScaleTests.Measurements
 	/// </summary>
 	internal sealed class Attempt
 	{
-		internal Attempt(string level, string phase, int round, PerformanceData timing, string? error)
+		internal Attempt(string level, int round, PerformanceData timing, string? error)
 		{
 			Level = level;
-			Phase = phase;
 			Round = round;
 			Operation = timing.MethodName;
 			StartUtc = timing.StartTime;
@@ -19,8 +18,6 @@ namespace DevPack.ScaleTests.Measurements
 		}
 
 		public string Level { get; }
-
-		public string Phase { get; }
 
 		public int Round { get; }
 

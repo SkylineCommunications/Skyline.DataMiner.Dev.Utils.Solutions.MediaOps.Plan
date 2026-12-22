@@ -3,7 +3,7 @@ namespace DevPack.ScaleTests.ScaleUp
 	using DevPack.ScaleTests.Configuration;
 
 	/// <summary>
-	/// Holds the same three resources, workflow and time slot for every booking.
+	/// Pairs a completed workflow with its pool, assigned resources and measured time slot.
 	/// </summary>
 	internal sealed class BookingSelection
 	{

@@ -13,14 +13,19 @@ namespace DevPack.ScaleTests.Reporting
 	/// </summary>
 	internal static class BundleWriter
 	{
-		internal static string Save(DateTime startedUtc, List<Attempt> attempts, List<object> samples)
+		internal static string OutputDirectory { get; } = Directory.CreateDirectory(Path.Combine(
+			Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Skyline", "MediaOpsPlan", "Scale")).FullName;
+
+		internal static string Save(DateTime startedUtc, List<Attempt> attempts, List<object> samples, List<object> durations)
 		{
 			var run = new
 			{
 				StartedUtc = startedUtc,
 				Environment.MachineName,
 				Levels = ScaleLevel.All,
-				Summaries = attempts.GroupBy(a => new { a.Level, a.Phase, a.Operation }).Select(Summarize),
+				RoundsPerLevel = ScaleLevel.MeasuredRounds,
+				Durations = durations,
+				Summaries = attempts.GroupBy(a => new { a.Level, a.Operation }).Select(Summarize),
 				Attempts = attempts,
 				Samples = samples,
 			};
@@ -31,9 +36,7 @@ namespace DevPack.ScaleTests.Reporting
 				StringEscapeHandling = StringEscapeHandling.EscapeHtml,
 			});
 
-			string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-			var directory = Directory.CreateDirectory(Path.Combine(programData, "Skyline", "MediaOpsPlan", "Scale"));
-			string path = Path.Combine(directory.FullName, "latest.zip");
+			string path = Path.Combine(OutputDirectory, "latest.zip");
 
 			using var template = typeof(BundleWriter).Assembly.GetManifestResourceStream("DevPack.ScaleTests.Reporting.report.html");
 			using var reader = new StreamReader(template);
@@ -65,7 +68,6 @@ namespace DevPack.ScaleTests.Reporting
 			return new
 			{
 				first.Level,
-				first.Phase,
 				first.Operation,
 				Count = count,
 				Failures = failures,

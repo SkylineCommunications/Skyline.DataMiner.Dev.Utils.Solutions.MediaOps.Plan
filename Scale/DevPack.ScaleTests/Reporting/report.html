@@ -9,88 +9,331 @@
         h1 { margin-bottom: 0; }
         p { margin-top: .3rem; color: #475970; }
         h2, summary { margin: 1.4rem 0 .6rem; font-size: 1.15rem; font-weight: 650; }
+        h3 { font-size: 1rem; margin-bottom: .4rem; }
         summary { cursor: pointer; color: #075994; }
         .scroll { overflow: auto; max-height: 32rem; }
         table { width: 100%; border-spacing: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
         td, th { padding: .4rem .65rem; border-bottom: 1px solid #dce3eb; }
-        th { position: sticky; top: 0; background: #e9f1f9; }
+        th { position: sticky; top: 0; padding: 0; background: #e9f1f9; }
+        th button { width: 100%; padding: .4rem .65rem; border: 0; background: transparent; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
+        th button:hover, th[aria-sort] { background: #d7e9f8; color: #075994; }
+        button:focus-visible { outline: 2px solid #075994; outline-offset: -2px; }
+        th button::after { content: '↕'; margin-left: .35em; color: #60778d; }
+        th[aria-sort="ascending"] button::after { content: '↑'; color: inherit; }
+        th[aria-sort="descending"] button::after { content: '↓'; color: inherit; }
         td:first-child, th:first-child { text-align: left; }
         tr:hover { background: #f1f7fc; }
+        tfoot { font-weight: 650; background: #f1f7fc; }
+        td.link { padding: 0; }
+        td button { width: 100%; padding: .4rem .65rem; border: 0; background: transparent; color: #075994; font: inherit; text-decoration: underline; text-align: inherit; cursor: pointer; }
+        #calls tbody tr { cursor: pointer; }
         #calls td:last-child { color: #a43119; white-space: normal; text-align: left; }
+        dialog { width: min(42rem, 88vw); padding: 1.25rem; border: 0; border-radius: .65rem; color: inherit; overflow-wrap: anywhere; }
+        dialog::backdrop { background: #10273d88; }
+        dialog h2 { margin-top: 0; }
+        dialog form { float: right; margin-left: 1rem; }
+        dialog form button { padding: .35rem .8rem; border: 1px solid #b5cadc; border-radius: .3rem; background: #e9f1f9; color: #075994; font: inherit; cursor: pointer; }
+        @media (max-width: 30rem) {
+            dialog { box-sizing: border-box; width: calc(100% - 1rem); padding: .75rem; }
+            #sample-processes { font-size: .8125rem; }
+            #sample-processes td, #sample-processes th button { padding: .4rem .25rem; }
+        }
+        #call-error { color: #a43119; white-space: pre-wrap; }
+        dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .6rem; }
+        dt { font-size: .85rem; color: #475970; }
+        dd { margin: 0; font-weight: 600; }
+        figure { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr)); column-gap: 2rem; margin: 1rem 0; font-size: .875rem; font-variant-numeric: tabular-nums; }
+        figcaption { grid-column: 1 / -1; margin-bottom: .5rem; color: #475970; }
+        .operation { padding: .4rem 0; border-top: 1px solid #dce3eb; overflow-wrap: anywhere; }
+        .bar { display: grid; grid-template-columns: 4rem minmax(0, 1fr) 6rem; align-items: center; font-size: .8125rem; line-height: 1.35; color: #475970; }
+        .fill { height: .65rem; border-radius: 0 3px 3px 0; background: #087e80; }
+        .bar:nth-child(2) .fill { background: #3474c4; }
+        .bar:nth-child(3) .fill { background: #cf6a24; }
+        .bar span:last-child { text-align: right; color: #203247; }
     </style>
 </head>
 <body>
     <h1>MediaOps Plan API Scale Tests</h1>
-    <p id="run"></p>
-    <h2>Workload</h2>
-    <div class="scroll"><table id="levels"></table></div>
-    <h2>Measured calls</h2>
-    <p>Times in milliseconds for successful calls. Failure rates include every attempted call.</p>
-    <div class="scroll"><table id="measured"></table></div>
-    <details>
-        <summary>Warm-up calls</summary>
-        <div class="scroll"><table id="warmup"></table></div>
-    </details>
-    <details>
-        <summary>Machine samples</summary>
-        <div class="scroll"><table id="machine"></table></div>
-    </details>
-    <details>
-        <summary>Process samples</summary>
-        <div class="scroll"><table id="processes"></table></div>
-    </details>
-    <details>
-        <summary>Individual calls</summary>
-        <div class="scroll"><table id="calls"></table></div>
-    </details>
+    <p id="run" role="status">Extract latest.zip and open its report.html, or choose the extracted run.json below.</p>
+    <input id="file" type="file" accept=".json,application/json" aria-label="Open run.json" hidden>
+    <main hidden>
+        <h2>Workload</h2>
+        <div class="scroll"><table id="levels"></table></div>
+        <h2>Stage durations</h2>
+        <p>Seconds per load, including the time between calls during measurement.</p>
+        <div class="scroll"><table id="durations"></table></div>
+        <h2>Measured calls</h2>
+        <p>Times in milliseconds for successful calls. Failure rates include every attempted call. Select Min or Max to inspect the call and the nearest system sample.</p>
+        <figure id="measured-chart"></figure>
+        <h3>Low</h3>
+        <div class="scroll"><table id="measured-low" aria-label="Low load API calls"></table></div>
+        <h3>Medium</h3>
+        <div class="scroll"><table id="measured-medium" aria-label="Medium load API calls"></table></div>
+        <h3>High</h3>
+        <div class="scroll"><table id="measured-high" aria-label="High load API calls"></table></div>
+        <h2>Full booking</h2>
+        <p>From resource selection through confirmation and readback. Excludes the batch read and job deletion.</p>
+        <figure id="booking-chart"></figure>
+        <div class="scroll"><table id="booking" aria-label="Full booking statistics"></table></div>
+        <details>
+            <summary>Individual calls</summary>
+            <p>Select a call to see the machine and process readings nearest to its start.</p>
+            <div class="scroll"><table id="calls"></table></div>
+        </details>
+    </main>
+    <dialog id="call-details" aria-labelledby="call-title">
+        <form method="dialog"><button autofocus>Close</button></form>
+        <h2 id="call-title"></h2>
+        <p id="call-info"></p>
+        <p id="call-error"></p>
+        <h3>Nearest machine sample</h3>
+        <p id="sample-time"></p>
+        <div id="readings">
+            <dl>
+                <div><dt>Machine CPU</dt><dd id="cpu"></dd></div>
+                <div><dt>Free memory</dt><dd id="memory"></dd></div>
+                <div><dt>Disk read</dt><dd id="read"></dd></div>
+                <div><dt>Disk write</dt><dd id="write"></dd></div>
+            </dl>
+            <h3>Processes at this sample</h3>
+            <div class="scroll"><table id="sample-processes"></table></div>
+        </div>
+    </dialog>
     <script id="data" type="application/json"><!--RUN--></script>
     <script>
-        const run = JSON.parse(document.getElementById('data').textContent);
-        document.getElementById('run').textContent = `${run.machineName} · ${run.startedUtc}`;
+        const file = document.getElementById('file');
+        const runInfo = document.getElementById('run');
+        const dialog = document.getElementById('call-details');
+        const mib = 1024 * 1024;
+        const textOrder = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+        const decimals = {
+            'Failed %': 2, Min: 3, Average: 3, Median: 3, P95: 3, Max: 3, ms: 3,
+            Setup: 3, Measurement: 3, Cleanup: 3, Total: 3, 'CPU %': 2, 'Private MiB': 1
+        };
 
-        function table(id, headers, rows) {
+        function compare(a, b, direction, isUtc) {
+            const missingA = a == null || a === '';
+            const missingB = b == null || b === '';
+            if (missingA || missingB) {
+                return Number(missingA) - Number(missingB);
+            }
+
+            if (isUtc) {
+                // Compare ISO timestamps without losing sub-millisecond precision.
+                return direction * a.replace(/Z$/, '').localeCompare(b.replace(/Z$/, ''));
+            }
+
+            return direction * (typeof a === 'number' ? a - b : textOrder.compare(a, b));
+        }
+
+        function table(id, headers, rows, decorate) {
             const element = document.getElementById(id);
+            element.replaceChildren();
             const header = element.createTHead().insertRow();
-            for (const label of headers) {
+            const body = element.createTBody();
+            const entries = rows.map((values, index) => {
+                const row = body.insertRow();
+                for (const [column, value] of values.entries()) {
+                    const digits = decimals[headers[column]];
+                    const display = digits == null ? value : value?.toFixed(digits);
+                    row.insertCell().textContent = display ?? '–';
+                }
+
+                decorate?.(row, index);
+                return { row, values };
+            });
+
+            for (const [column, label] of headers.entries()) {
                 const cell = document.createElement('th');
-                cell.textContent = label;
+                cell.scope = 'col';
+                const button = document.createElement('button');
+                button.textContent = label;
+                button.setAttribute('aria-label', label);
+                button.addEventListener('click', () => {
+                    const ascending = cell.getAttribute('aria-sort') !== 'ascending';
+                    header.querySelector('[aria-sort]')?.removeAttribute('aria-sort');
+                    cell.setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
+
+                    const direction = ascending ? 1 : -1;
+                    const isUtc = label.endsWith('UTC');
+                    entries.sort((a, b) => compare(a.values[column], b.values[column], direction, isUtc));
+                    body.replaceChildren(...entries.map(entry => entry.row));
+                });
+
+                cell.append(button);
                 header.append(cell);
             }
+        }
 
-            const body = element.createTBody();
-            for (const values of rows) {
-                const row = body.insertRow();
-                for (const value of values) {
-                    row.insertCell().textContent = value ?? '–';
+        function latencyChart(id, groups, levels) {
+            const chart = document.getElementById(id + '-chart');
+            const caption = document.createElement('figcaption');
+            caption.textContent = 'Average latency (ms). Each operation has its own scale, from zero to its slowest level.';
+            chart.replaceChildren(caption);
+
+            const operations = new Set(groups.map(group => group.operation));
+
+            for (const operation of operations) {
+                const averages = groups.filter(s => s.operation === operation);
+                const maximum = Math.max(0, ...averages.map(s => s.average ?? 0));
+                const group = document.createElement('div');
+                group.className = 'operation';
+                const label = document.createElement('strong');
+                label.textContent = operation;
+                const bars = document.createElement('div');
+
+                for (const level of levels) {
+                    const average = averages.find(s => s.level === level.name)?.average;
+                    const bar = document.createElement('div');
+                    bar.className = 'bar';
+                    const fill = document.createElement('span');
+                    fill.className = 'fill';
+                    fill.style.width = maximum ? `${100 * (average ?? 0) / maximum}%` : '0%';
+
+                    const value = document.createElement('span');
+                    value.textContent = average?.toFixed(3) ?? '–';
+                    bar.append(level.name, fill, value);
+                    bars.append(bar);
                 }
+
+                group.append(label, bars);
+                chart.append(group);
             }
         }
 
-        function timings(id, phase) {
-            const groups = run.summaries.filter(s => s.phase === phase);
-            const rows = groups.map(s => [s.operation, s.level, s.count, s.failures, s.failurePercent.toFixed(2),
-                s.min?.toFixed(3), s.average?.toFixed(3), s.median?.toFixed(3), s.p95?.toFixed(3), s.max?.toFixed(3)]);
+        function stageDurations(run) {
+            const stages = ['Setup', 'Measurement', 'Cleanup'];
+            const rows = run.levels.map(level => {
+                const durations = run.durations.filter(d => d.level === level.name);
+                const seconds = stages.map(stage => durations.find(d => d.stage === stage).milliseconds / 1000);
+                return [level.name, ...seconds, seconds.reduce((sum, value) => sum + value, 0)];
+            });
 
-            table(id, ['Operation', 'Level', 'Calls', 'Failed', 'Failed %', 'Min', 'Average', 'Median', 'P95', 'Max'], rows);
+            table('durations', ['Level', ...stages, 'Total'], rows);
+            const footer = document.getElementById('durations').createTFoot().insertRow();
+            footer.insertCell().textContent = 'All loads';
+            for (let i = 1; i < rows[0].length; i++) {
+                const sum = rows.reduce((total, row) => total + row[i], 0);
+                footer.insertCell().textContent = sum.toFixed(3);
+            }
         }
 
-        table('levels', ['Level', 'Resources', 'Pools', 'Workflows', 'Jobs', 'Nodes per new job', 'Capabilities', 'Capacities'],
-            run.levels.map(l => [l.name, l.resources, l.pools, l.workflows, l.jobs, l.nodesPerNewJob.join(' / '), l.capabilities, l.capacities]));
+        function utcTicks(utc) {
+            // Date.parse alone loses the fractional milliseconds of the Plan calls.
+            const [seconds, fraction = ''] = utc.replace(/Z$/, '').split('.');
+            return BigInt(Date.parse(seconds + 'Z')) * 10000n + BigInt(fraction.padEnd(7, '0'));
+        }
 
-        timings('measured', 'Measured');
-        timings('warmup', 'Warm-up');
+        function showCall(attempt, samples) {
+            document.getElementById('call-title').textContent = attempt.operation;
+            document.getElementById('call-info').textContent =
+                `${attempt.level} · Round ${attempt.round} · ${attempt.milliseconds.toFixed(4)} ms · ${attempt.startUtc}`;
+            document.getElementById('call-error').textContent = attempt.error ?? '';
 
-        const mib = 1024 * 1024;
-        table('machine', ['UTC', 'Stage', 'CPU %', 'Free MiB', 'Read MiB/s', 'Write MiB/s'],
-            run.samples.map(s => [s.utc, s.stage, s.cpuPercent.toFixed(2), s.availableMB,
-                (s.readBytesPerSecond / mib).toFixed(2), (s.writeBytesPerSecond / mib).toFixed(2)]));
+            const start = utcTicks(attempt.startUtc);
+            let nearest;
+            let offset = Infinity;
+            for (const sample of samples) {
+                const difference = Number(utcTicks(sample.utc) - start) / 10000;
+                if (Math.abs(difference) < Math.abs(offset)) {
+                    nearest = sample;
+                    offset = difference;
+                }
+            }
 
-        table('processes', ['UTC', 'Stage', 'Process', 'PID', 'CPU %', 'Private MiB'],
-            run.samples.flatMap(s => s.processes.map(p => [s.utc, s.stage, p.processName, p.id,
-                p.cpuPercent.toFixed(2), (p.privateMemorySize64 / mib).toFixed(1)])));
+            const sampleTime = document.getElementById('sample-time');
+            document.getElementById('readings').hidden = !nearest;
+            if (nearest) {
+                const delta = offset === 0 ? 'at call start' : `${Math.abs(offset).toFixed(4)} ms ${offset < 0 ? 'before' : 'after'} call start`;
+                sampleTime.textContent = `${nearest.utc} · ${delta} · ${nearest.stage}`;
+                document.getElementById('cpu').textContent = `${nearest.cpuPercent.toFixed(2)}%`;
+                document.getElementById('memory').textContent = `${nearest.availableMB} MiB`;
+                document.getElementById('read').textContent = `${(nearest.readBytesPerSecond / mib).toFixed(2)} MiB/s`;
+                document.getElementById('write').textContent = `${(nearest.writeBytesPerSecond / mib).toFixed(2)} MiB/s`;
+                table('sample-processes', ['Process', 'PID', 'CPU %', 'Private MiB'],
+                    nearest.processes.map(p => [p.processName, p.id, p.cpuPercent, p.privateMemorySize64 / mib]));
+            } else {
+                sampleTime.textContent = 'No system samples recorded.';
+            }
 
-        table('calls', ['Start UTC', 'Level', 'Phase', 'Round', 'Operation', 'ms', 'Error'],
-            run.attempts.map(a => [a.startUtc, a.level, a.phase, a.round, a.operation, a.milliseconds.toFixed(3), a.error ?? '']));
+            dialog.showModal();
+        }
+
+        function linkCall(cell, attempt, samples, target = cell) {
+            const button = document.createElement('button');
+            button.textContent = cell.textContent;
+            button.title = `Inspect ${attempt.operation}, ${attempt.level} round ${attempt.round}`;
+            cell.className = 'link';
+            cell.replaceChildren(button);
+            target.addEventListener('click', () => showCall(attempt, samples));
+        }
+
+        function timings(run, id, groups) {
+            const booking = id === 'booking';
+            const headers = [booking ? 'Level' : 'Operation', 'Calls', 'Failed', 'Failed %', 'Min', 'Average', 'Median', 'P95', 'Max'];
+            const rows = groups.map(s => [booking ? s.level : s.operation, s.count, s.failures, s.failurePercent,
+                s.min, s.average, s.median, s.p95, s.max]);
+
+            table(id, headers, rows, (row, index) => {
+                const group = groups[index];
+                for (const label of ['Min', 'Max']) {
+                    const duration = group[label.toLowerCase()];
+                    if (duration == null) {
+                        continue;
+                    }
+
+                    // Attempts are recorded in round order. Match before rounding to keep the earliest tie.
+                    const call = run.attempts.find(a => a.level === group.level && a.operation === group.operation &&
+                        a.error == null && a.milliseconds === duration);
+                    linkCall(row.cells[headers.indexOf(label)], call, run.samples);
+                }
+            });
+        }
+
+        function render(run) {
+            table('levels', ['Level', 'Resources', 'Pools', 'Workflows', 'Confirmed jobs', 'From workflows', 'Nodes per job / workflow', 'Capabilities', 'Capacities'],
+                run.levels.map(l => [l.name, l.resources, l.pools, l.workflows, l.jobs, l.workflowJobs, l.nodeCounts.join(' / '), l.capabilities, l.capacities]));
+            stageDurations(run);
+
+            const api = run.summaries.filter(s => s.operation !== 'Booking.Confirmed');
+            const bookings = run.summaries.filter(s => s.operation === 'Booking.Confirmed');
+            latencyChart('measured', api, run.levels);
+            for (const level of run.levels) {
+                timings(run, 'measured-' + level.name.toLowerCase(), api.filter(s => s.level === level.name));
+            }
+
+            latencyChart('booking', bookings, run.levels);
+            timings(run, 'booking', bookings);
+
+            const calls = run.attempts.map(a => [a.startUtc, a.level, a.round, a.operation, a.milliseconds, a.error ?? '']);
+            table('calls', ['Start UTC', 'Level', 'Round', 'Operation', 'ms', 'Error'], calls,
+                (row, index) => linkCall(row.cells[3], run.attempts[index], run.samples, row));
+
+            runInfo.textContent = `${run.machineName} · ${run.startedUtc} · ${run.roundsPerLevel} rounds per load`;
+            file.hidden = true;
+            document.querySelector('main').hidden = false;
+        }
+
+        async function openFile() {
+            const selected = file.files[0];
+            if (!selected) {
+                return;
+            }
+
+            try {
+                render(JSON.parse(await selected.text()));
+            } catch {
+                runInfo.textContent = 'Could not read this report. Choose run.json from the extracted latest.zip.';
+            }
+        }
+
+        const embedded = document.getElementById('data').textContent.trim();
+        if (embedded.startsWith('{')) {
+            render(JSON.parse(embedded));
+        } else {
+            file.hidden = false;
+            file.addEventListener('change', openFile);
+        }
     </script>
 </body>
 </html>

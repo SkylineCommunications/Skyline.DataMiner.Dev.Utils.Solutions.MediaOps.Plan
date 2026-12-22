@@ -2,63 +2,94 @@ namespace DevPack.ScaleTests.ScaleUp
 {
 	using DevPack.ScaleTests.Configuration;
 
+	using Skyline.DataMiner.Net.Helper;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 
 	/// <summary>
-	/// Grows the dataset with Plan objects and keeps the first workflow available for every booking.
+	/// Retains resources across loads and rebuilds workflows and confirmed jobs at each load's node counts.
 	/// </summary>
 	internal sealed class MediaOpsWorkload
 	{
 		private const string CapabilityValue = "Available";
 		private const int CapacityValue = 10;
+		private const int BatchSize = 100;
 
 		private readonly IMediaOpsPlanApi api;
 		private readonly IMediaOpsArtifactWriter writer;
+		private readonly Action<string> log;
+		private readonly Random random = new();
 		private readonly DateTime day;
+		private readonly DateTime bookingStart;
 		private readonly string prefix;
 		private readonly List<Guid> capabilityIds = [];
 		private readonly List<Guid> capacityIds = [];
 		private readonly List<Guid> poolIds = [];
 		private readonly List<Resource> resources = [];
-		private readonly List<Guid> workflowIds = [];
-		private readonly List<Guid> jobIds = [];
-		private int nextJobResource;
 
-		internal MediaOpsWorkload(IMediaOpsPlanApi api, IMediaOpsArtifactWriter writer, DateTime startedUtc)
+		internal MediaOpsWorkload(IMediaOpsPlanApi api, IMediaOpsArtifactWriter writer, DateTime startedUtc, Action<string> log)
 		{
 			this.api = api;
 			this.writer = writer;
+			this.log = log;
+
 			day = startedUtc.Date.AddDays(2);
+			bookingStart = day.AddHours(18);
 			prefix = $"SCALETEST({startedUtc:yyyyMMdd-HHmmss})";
 		}
 
-		internal BookingSelection Booking { get; private set; } = null!;
+		internal List<BookingSelection> Bookings { get; } = [];
+
+		internal List<Guid> JobIds { get; } = [];
 
 		internal void Grow(ScaleLevel level)
 		{
-			int previousPools = poolIds.Count;
 			AddCapabilities(level.Capabilities);
 			AddCapacities(level.Capacities);
 			AddPools(level.Pools);
-			AddResources(level.Resources, previousPools);
-			AddWorkflows(level.Workflows);
+			AddResources(level);
+			AddWorkflows(level);
 			AddJobs(level);
 		}
 
-		internal void Cleanup()
+		internal void Cleanup(bool removeResources)
 		{
-			api.Jobs.Delete(jobIds, new JobDeleteOptions { ForceDelete = true });
-			api.Workflows.Delete(workflowIds);
+			int deleted = 0;
+			foreach (var batch in JobIds.Batch(BatchSize))
+			{
+				var ids = batch.ToArray();
+				api.Jobs.Delete(ids, new JobDeleteOptions { ForceDelete = true });
+				deleted += ids.Length;
+				log($"Jobs deleted: {deleted}/{JobIds.Count}");
+			}
 
-			var resourceIds = resources.Select(resource => resource.Id).ToArray();
-			api.Resources.Deprecate(resourceIds);
-			api.Resources.Delete(resourceIds);
+			JobIds.Clear();
+			api.Workflows.Delete(Bookings.Select(booking => booking.WorkflowId).ToArray());
+			Bookings.Clear();
+			log("Workflows deleted");
+
+			if (!removeResources)
+			{
+				return;
+			}
+
+			deleted = 0;
+			foreach (var batch in resources.Batch(BatchSize))
+			{
+				var ids = batch.Select(resource => resource.Id).ToArray();
+				api.Resources.Deprecate(ids);
+				api.Resources.Delete(ids);
+				deleted += ids.Length;
+				log($"Resources deleted: {deleted}/{resources.Count}");
+			}
 
 			api.ResourcePools.Deprecate(poolIds);
 			api.ResourcePools.Delete(poolIds);
+			log("Pools deleted");
 
 			api.Capabilities.Delete(capabilityIds);
+			log("Capabilities deleted");
 			api.Capacities.Delete(capacityIds);
+			log("Capacities deleted");
 		}
 
 		private void AddCapabilities(int target)
@@ -74,15 +105,11 @@ namespace DevPack.ScaleTests.ScaleUp
 			}
 
 			writer.Write(capabilities);
+			log($"Capabilities: {capabilityIds.Count}/{target}");
 		}
 
 		private void AddCapacities(int target)
 		{
-			if (capacityIds.Count == target)
-			{
-				return;
-			}
-
 			var capacities = new List<Capacity>();
 			while (capacityIds.Count < target)
 			{
@@ -100,6 +127,7 @@ namespace DevPack.ScaleTests.ScaleUp
 			}
 
 			writer.Write(capacities);
+			log($"Capacities: {capacityIds.Count}/{target}");
 		}
 
 		private void AddPools(int target)
@@ -116,14 +144,17 @@ namespace DevPack.ScaleTests.ScaleUp
 			}
 
 			writer.Write(pools);
+			log($"Pools: {poolIds.Count}/{target}");
 		}
 
-		private void AddResources(int target, int previousPools)
+		private void AddResources(ScaleLevel level)
 		{
 			var batch = new List<Resource>();
-			while (resources.Count < target)
+			while (resources.Count < level.Resources)
 			{
-				var pool = poolIds[(previousPools + batch.Count) % poolIds.Count];
+				// Low needs three members in its first pool before distributing the remaining resources.
+				int poolIndex = resources.Count < level.NodeCounts[0] ? 0 : resources.Count % poolIds.Count;
+				var pool = poolIds[poolIndex];
 				var capability = capabilityIds[resources.Count % capabilityIds.Count];
 				var capacity = capacityIds[resources.Count % capacityIds.Count];
 
@@ -134,67 +165,100 @@ namespace DevPack.ScaleTests.ScaleUp
 
 				batch.Add(resource);
 				resources.Add(resource);
-			}
 
-			writer.Write(batch);
+				if (batch.Count == BatchSize || resources.Count == level.Resources)
+				{
+					writer.Write(batch);
+					batch.Clear();
+					log($"Resources: {resources.Count}/{level.Resources}");
+				}
+			}
 		}
 
-		private void AddWorkflows(int target)
+		private void AddWorkflows(ScaleLevel level)
 		{
+			var membersByPool = resources.ToLookup(resource => resource.ResourcePoolIds.Single());
 			var workflows = new List<Workflow>();
-			while (workflowIds.Count < target)
+			for (int index = 0; index < level.Workflows; index++)
 			{
-				var workflow = new Workflow { Name = $"{prefix} Workflow {workflowIds.Count + 1}" };
-				var members = workflowIds.Count == 0
-					? resources.Where(resource => resource.ResourcePoolIds.Contains(poolIds[0])).Take(3).ToArray()
-					: resources.Skip(workflowIds.Count * 3).Take(3).ToArray();
+				var pool = poolIds[index];
+				int nodeCount = level.NodeCounts[index % level.NodeCounts.Length];
+				var members = membersByPool[pool].Take(nodeCount).ToArray();
+				var workflow = new Workflow { Name = $"{prefix} Workflow {index + 1}" };
 
 				foreach (var member in members)
 				{
-					AppendNode(workflow.NodeGraph, new WorkflowResourceNode(member.ResourcePoolIds.Single(), member));
+					AppendNode(workflow.NodeGraph, new WorkflowResourceNode(pool, member));
 				}
 
-				if (workflowIds.Count == 0)
-				{
-					var memberIds = members.Select(member => member.Id).ToArray();
-					Booking = new BookingSelection(workflow.Id, poolIds[0], memberIds, day.AddHours(18));
-				}
-
+				var memberIds = members.Select(member => member.Id).ToArray();
+				Bookings.Add(new BookingSelection(workflow.Id, pool, memberIds, bookingStart));
 				workflows.Add(workflow);
-				workflowIds.Add(workflow.Id);
 			}
 
 			writer.Write(workflows);
+			log($"Workflows completed: {workflows.Count}/{level.Workflows}");
 		}
 
 		private void AddJobs(ScaleLevel level)
 		{
-			var jobs = new List<Job>();
-			while (jobIds.Count < level.Jobs)
+			// Only direct jobs can overlap the measured slot. They use different resources.
+			var fromWorkflow = Enumerable.Range(0, level.Jobs)
+				.Where(index => JobStart(index, level.Jobs) != bookingStart)
+				.OrderBy(_ => random.Next())
+				.Take(level.WorkflowJobs)
+				.ToHashSet();
+
+			var assigned = Bookings.SelectMany(booking => booking.ResourceIds).ToHashSet();
+			var directResources = new Queue<Resource>(resources.Where(resource => !assigned.Contains(resource.Id)));
+			var batch = new List<Job>();
+			for (int index = 0; index < level.Jobs; index++)
 			{
-				var start = day.AddMinutes(jobIds.Count * ScaleLevel.SlotMinutes);
+				// Cycle through distinct workflows so simultaneous jobs never share their members.
+				var booking = Bookings[index % Bookings.Count];
+				var job = fromWorkflow.Contains(index)
+					? Job.FromWorkflow(api, booking.WorkflowId)
+					: CreateDirectJob(directResources, booking.ResourceIds.Length);
+
+				var start = JobStart(index, level.Jobs);
 				var end = start.AddMinutes(ScaleLevel.SlotMinutes);
-				var job = new Job
-				{
-					Name = $"{prefix} Job {jobIds.Count + 1}",
-					PreRollStart = start,
-					Start = start,
-					End = end,
-					PostRollEnd = end,
-				};
+				job.Name = $"{prefix} Job {index + 1}";
+				job.PreRollStart = start;
+				job.Start = start;
+				job.End = end;
+				job.PostRollEnd = end;
+				JobIds.Add(job.Id);
 
-				int nodes = level.NodesPerNewJob[jobs.Count % level.NodesPerNewJob.Length];
-				for (int index = 0; index < nodes; index++)
+				batch.Add(job);
+				if (batch.Count == BatchSize || JobIds.Count == level.Jobs)
 				{
-					var resource = resources[nextJobResource++ % resources.Count];
-					AppendNode(job.NodeGraph, new JobResourceNode(resource.ResourcePoolIds.Single(), resource));
+					writer.Write(batch);
+					batch.Clear();
+					log($"Jobs confirmed: {JobIds.Count}/{level.Jobs}");
 				}
-
-				jobs.Add(job);
-				jobIds.Add(job.Id);
 			}
 
-			writer.Write(jobs);
+			log($"Jobs created from workflows: {fromWorkflow.Count}/{level.Jobs}");
+		}
+
+		private DateTime JobStart(int index, int count)
+		{
+			int slots = 24 * 60 / ScaleLevel.SlotMinutes;
+			int slot = index * slots / count;
+			return day.AddMinutes(slot * ScaleLevel.SlotMinutes);
+		}
+
+		private static Job CreateDirectJob(Queue<Resource> resources, int nodeCount)
+		{
+			var job = new Job();
+			for (int index = 0; index < nodeCount; index++)
+			{
+				var resource = resources.Dequeue();
+				AppendNode(job.NodeGraph, new JobResourceNode(resource.ResourcePoolIds.Single(), resource));
+				resources.Enqueue(resource);
+			}
+
+			return job;
 		}
 
 		private static void AppendNode<TNode>(NodeGraph<TNode> graph, TNode node) where TNode : NodeBase
