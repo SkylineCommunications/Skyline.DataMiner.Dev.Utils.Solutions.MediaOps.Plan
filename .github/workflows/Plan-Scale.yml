@@ -1,0 +1,18 @@
+name: Plan Scale
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: Environment to test on
+        type: environment
+        required: true
+        default: MediaOps RT
+
+permissions: {}
+
+jobs:
+  placeholder:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Select the branch with the Plan Scale benchmark to run it."
