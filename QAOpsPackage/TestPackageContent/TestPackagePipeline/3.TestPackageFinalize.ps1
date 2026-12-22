@@ -5,11 +5,8 @@
 
 $ErrorActionPreference = 'Stop'
 
-# Import common code module
-Import-Module -Name (Join-Path $PSScriptRoot 'CommonCode.psm1')
-
 try {
-Write-Host "Finalizing Test Package..." -ForegroundColor Cyan
+    Write-Host "Finalizing Test Package..." -ForegroundColor Cyan
 
     <#
         This is a placeholder for where the test finalization logic would go.

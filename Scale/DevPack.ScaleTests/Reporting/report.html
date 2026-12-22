@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>MediaOps Plan API Scale Tests</title>
+    <style>
+        body { margin: 2rem auto; padding: 0 1rem; max-width: 74rem; color: #203247; font: 15px/1.5 system-ui, sans-serif; }
+        h1 { margin-bottom: 0; }
+        p { margin-top: .3rem; color: #475970; }
+        h2, summary { margin: 1.4rem 0 .6rem; font-size: 1.15rem; font-weight: 650; }
+        summary { cursor: pointer; color: #075994; }
+        .scroll { overflow: auto; max-height: 32rem; }
+        table { width: 100%; border-spacing: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        td, th { padding: .4rem .65rem; border-bottom: 1px solid #dce3eb; }
+        th { position: sticky; top: 0; background: #e9f1f9; }
+        td:first-child, th:first-child { text-align: left; }
+        tr:hover { background: #f1f7fc; }
+        #calls td:last-child { color: #a43119; white-space: normal; text-align: left; }
+    </style>
+</head>
+<body>
+    <h1>MediaOps Plan API Scale Tests</h1>
+    <p id="run"></p>
+    <h2>Workload</h2>
+    <div class="scroll"><table id="levels"></table></div>
+    <h2>Measured calls</h2>
+    <p>Times in milliseconds for successful calls. Failure rates include every attempted call.</p>
+    <div class="scroll"><table id="measured"></table></div>
+    <details>
+        <summary>Warm-up calls</summary>
+        <div class="scroll"><table id="warmup"></table></div>
+    </details>
+    <details>
+        <summary>Machine samples</summary>
+        <div class="scroll"><table id="machine"></table></div>
+    </details>
+    <details>
+        <summary>Process samples</summary>
+        <div class="scroll"><table id="processes"></table></div>
+    </details>
+    <details>
+        <summary>Individual calls</summary>
+        <div class="scroll"><table id="calls"></table></div>
+    </details>
+    <script id="data" type="application/json"><!--RUN--></script>
+    <script>
+        const run = JSON.parse(document.getElementById('data').textContent);
+        document.getElementById('run').textContent = `${run.machineName} · ${run.startedUtc}`;
+
+        function table(id, headers, rows) {
+            const element = document.getElementById(id);
+            const header = element.createTHead().insertRow();
+            for (const label of headers) {
+                const cell = document.createElement('th');
+                cell.textContent = label;
+                header.append(cell);
+            }
+
+            const body = element.createTBody();
+            for (const values of rows) {
+                const row = body.insertRow();
+                for (const value of values) {
+                    row.insertCell().textContent = value ?? '–';
+                }
+            }
+        }
+
+        function timings(id, phase) {
+            const groups = run.summaries.filter(s => s.phase === phase);
+            const rows = groups.map(s => [s.operation, s.level, s.count, s.failures, s.failurePercent.toFixed(2),
+                s.min?.toFixed(3), s.average?.toFixed(3), s.median?.toFixed(3), s.p95?.toFixed(3), s.max?.toFixed(3)]);
+
+            table(id, ['Operation', 'Level', 'Calls', 'Failed', 'Failed %', 'Min', 'Average', 'Median', 'P95', 'Max'], rows);
+        }
+
+        table('levels', ['Level', 'Resources', 'Pools', 'Workflows', 'Jobs', 'Nodes per new job', 'Capabilities', 'Capacities'],
+            run.levels.map(l => [l.name, l.resources, l.pools, l.workflows, l.jobs, l.nodesPerNewJob.join(' / '), l.capabilities, l.capacities]));
+
+        timings('measured', 'Measured');
+        timings('warmup', 'Warm-up');
+
+        const mib = 1024 * 1024;
+        table('machine', ['UTC', 'Stage', 'CPU %', 'Free MiB', 'Read MiB/s', 'Write MiB/s'],
+            run.samples.map(s => [s.utc, s.stage, s.cpuPercent.toFixed(2), s.availableMB,
+                (s.readBytesPerSecond / mib).toFixed(2), (s.writeBytesPerSecond / mib).toFixed(2)]));
+
+        table('processes', ['UTC', 'Stage', 'Process', 'PID', 'CPU %', 'Private MiB'],
+            run.samples.flatMap(s => s.processes.map(p => [s.utc, s.stage, p.processName, p.id,
+                p.cpuPercent.toFixed(2), (p.privateMemorySize64 / mib).toFixed(1)])));
+
+        table('calls', ['Start UTC', 'Level', 'Phase', 'Round', 'Operation', 'ms', 'Error'],
+            run.attempts.map(a => [a.startUtc, a.level, a.phase, a.round, a.operation, a.milliseconds.toFixed(3), a.error ?? '']));
+    </script>
+</body>
+</html>

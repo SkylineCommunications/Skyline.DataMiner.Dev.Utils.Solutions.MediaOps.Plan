@@ -9,6 +9,7 @@
 	<ItemGroup>
 		<PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.1" />
 		<PackageVersion Include="Microsoft.Extensions.Configuration.UserSecrets" Version="10.0.1" />
+		<PackageVersion Include="Newtonsoft.Json" Version="13.0.4" />
 		<PackageVersion Include="Skyline.DataMiner.CICD.CSharpAnalysis.Analyzer" Version="2.1.2" />
 		<PackageVersion Include="Skyline.DataMiner.CICD.Tools.WinEncryptedKeys.Lib" Version="2.1.0" />
 		<PackageVersion Include="Skyline.DataMiner.ConnectorAPI.SkylineLockManager" Version="1.3.5" />
@@ -21,7 +22,9 @@
 		<PackageVersion Include="Skyline.DataMiner.Dev.Utils.Solutions.Categories" Version="$(CategoriesDevPackVersion)" />
 		<PackageVersion Include="Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Live" Version="$(MediaOpsLiveDevPackVersion)" />
 		<PackageVersion Include="Skyline.DataMiner.SDM.Registration.Common" Version="2.1.3" />
+		<PackageVersion Include="Skyline.DataMiner.Utils.ArtifactUpdater" Version="0.0.6" />
 		<PackageVersion Include="Skyline.DataMiner.Utils.DOM" Version="10.6.1.1" />
+		<PackageVersion Include="Skyline.DataMiner.Utils.PerformanceAnalyzer" Version="3.0.2" />
 		<PackageVersion Include="Skyline.DataMiner.Utils.SecureCoding" Version="2.2.1" />
 		<PackageVersion Include="Skyline.DataMiner.Utils.SecureCoding.Analyzers" Version="2.2.1" />
 	</ItemGroup>

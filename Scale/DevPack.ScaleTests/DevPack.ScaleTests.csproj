@@ -1,0 +1,34 @@
+<Project Sdk="MSTest.Sdk/3.6.4">
+	<PropertyGroup>
+		<TargetFramework>net48</TargetFramework>
+		<LangVersion>latest</LangVersion>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<UseVSTest>true</UseVSTest>
+		<AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+		<GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
+		<IsPackable>false</IsPackable>
+	</PropertyGroup>
+	<ItemGroup>
+		<EmbeddedResource Include="Reporting\report.html" />
+		<Reference Include="System.IO.Compression" />
+		<PackageReference Include="Newtonsoft.Json" />
+		<PackageReference Include="Skyline.DataMiner.CICD.Tools.WinEncryptedKeys.Lib" />
+		<PackageReference Include="Skyline.DataMiner.Dev.Common" />
+		<PackageReference Include="Skyline.DataMiner.Utils.ArtifactUpdater" />
+		<PackageReference Include="Skyline.DataMiner.Utils.PerformanceAnalyzer" />
+	</ItemGroup>
+	<ItemGroup>
+	  <ProjectReference Include="..\..\DevPack\Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.csproj" />
+	</ItemGroup>
+	<Target Name="CopyScaleTests" AfterTargets="Build">
+		<PropertyGroup>
+			<ScaleOutput>..\QAOpsScalePackage\TestPackageContent\TestHarvesting\postbuild.generated\$(MSBuildProjectName)\</ScaleOutput>
+		</PropertyGroup>
+		<ItemGroup>
+			<ScaleFiles Include="$(OutputPath)**\*" Exclude="$(OutputPath)TestResults\**;$(OutputPath)**\*.trx;$(OutputPath)**\*.log" />
+		</ItemGroup>
+		<RemoveDir Directories="$(ScaleOutput)" />
+		<Copy SourceFiles="@(ScaleFiles)" DestinationFiles="@(ScaleFiles->'$(ScaleOutput)%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+	</Target>
+</Project>

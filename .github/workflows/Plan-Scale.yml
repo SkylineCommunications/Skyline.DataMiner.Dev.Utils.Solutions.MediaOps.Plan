@@ -1,0 +1,56 @@
+name: Plan Scale
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: Environment to test on
+        type: environment
+        required: true
+        default: MediaOps RT
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  scale:
+    runs-on: windows-latest
+    environment: ${{ inputs.target_env }}
+    env:
+      PACKAGE_VERSION: ${{ format('0.{0}.{1}', github.run_number, github.run_attempt) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+          source-url: https://nuget.pkg.github.com/SkylineCommunications/index.json
+        env:
+          NUGET_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install QAOps CLI
+        run: dotnet tool install --global Skyline.DataMiner.QAOps --version 3.0.6
+
+      - name: Build scale package
+        env:
+          skyline__sdk__dataminertoken: ${{ secrets.SKYLINE__SDK__DATAMINERTOKEN }}
+        run: >-
+          dotnet build Scale/QAOpsScalePackage/QAOpsScalePackage.csproj -c Release
+          -p:Version=$env:PACKAGE_VERSION -p:DefineConstants=CI -p:GenerateDataMinerPackage=true
+
+      - name: Run scale benchmark
+        env:
+          QAOPS_TOKEN: ${{ secrets.QAOPS_TOKEN }}
+          QAOPS_TEST_SUITE_ID: ${{ vars.QAOPS_TEST_SUITE_ID }}
+          QAOPS_CONFIGURATION_ID: ${{ vars.QAOPS_CONFIGURATION_ID }}
+        run: |
+          $package = "Scale/QAOpsScalePackage/bin/Release/net48/DataMinerBuild/QAOpsScalePackage.$env:PACKAGE_VERSION.dmtest"
+          dataminer-qaops test-run-and-wait `
+            --testsuite-id $env:QAOPS_TEST_SUITE_ID `
+            --configuration-id $env:QAOPS_CONFIGURATION_ID `
+            --test-packages $package `
+            -tags "plan-scale-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" `
+            --result-filepath "$env:RUNNER_TEMP/qaops-results.json"

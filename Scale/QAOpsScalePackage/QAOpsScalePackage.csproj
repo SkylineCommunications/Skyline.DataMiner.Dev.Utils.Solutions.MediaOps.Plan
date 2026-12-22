@@ -1,0 +1,75 @@
+<Project Sdk="Skyline.DataMiner.Sdk">
+	<PropertyGroup>
+		<TargetFramework>net48</TargetFramework>
+		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+		<!-- Both QAOps packages use the same Catalog download setting. -->
+		<UserSecretsId>19c4344b-e5af-439e-97f1-b6336e532590</UserSecretsId>
+	</PropertyGroup>
+	<PropertyGroup>
+		<DataMinerType>TestPackage</DataMinerType>
+		<!-- Only the manual Plan Scale workflow builds this package. -->
+		<GenerateDataMinerPackage>false</GenerateDataMinerPackage>
+		<MinimumRequiredDmVersion>10.6.11</MinimumRequiredDmVersion>
+		<Version>0.1.8</Version>
+		<VersionComment>MediaOps Plan scale tests</VersionComment>
+		<CatalogPublishKeyName>skyline:sdk:dataminertoken</CatalogPublishKeyName>
+		<CatalogDefaultDownloadKeyName>skyline:sdk:dataminertoken</CatalogDefaultDownloadKeyName>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Skyline.DataMiner.ConnectorAPI.SkylineLockManager" />
+		<PackageReference Include="Skyline.DataMiner.Core.AppPackageInstaller" />
+		<PackageReference Include="Skyline.DataMiner.Core.DataMinerSystem.Common" />
+		<PackageReference Include="Skyline.DataMiner.Dev.Automation" />
+		<PackageReference Include="Skyline.DataMiner.Utils.DOM" />
+		<PackageReference Include="Skyline.DataMiner.Utils.SecureCoding" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Skyline.DataMiner.CICD.CSharpAnalysis.Analyzer">
+			<PrivateAssets>all</PrivateAssets>
+			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+		</PackageReference>
+		<PackageReference Include="Skyline.DataMiner.Utils.SecureCoding.Analyzers">
+			<PrivateAssets>all</PrivateAssets>
+			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+		</PackageReference>
+	</ItemGroup>
+
+	<!-- SDK 2.6.2 also harvests non-referencing projects into Install.xml. Use the
+	     solution dependency and stage only the installer libraries, as in QAOpsPackage. -->
+	<PropertyGroup>
+		<ScaleTests>..\DevPack.ScaleTests\DevPack.ScaleTests.csproj</ScaleTests>
+		<PlanBuildOutput>..\..\DevPack\bin\$(Configuration)\$(TargetFramework)</PlanBuildOutput>
+		<PlanInstallerDependencyPath>obj\PlanInstallerDependencies</PlanInstallerDependencyPath>
+	</PropertyGroup>
+	<ItemGroup>
+		<Compile Remove="TestPackageContent\**" />
+		<PlanInstallerAssembly Include="Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan;
+			Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Live;
+			Skyline.DataMiner.Dev.Utils.Solutions.Categories;
+			Skyline.DataMiner.Dev.Utils.SDM.Abstractions;
+			Skyline.DataMiner.SDM.Registration.Common;
+			Skyline.DataMiner.SDM.SourceGenerator.Runtime;
+			Skyline.DataMiner.Utils.PerformanceAnalyzer" />
+	</ItemGroup>
+	<ItemGroup Condition="'$(BuildingInsideVisualStudio)' == 'true' Or '$(DesignTimeBuild)' == 'true'">
+		<ProjectReference Include="..\..\DevPack\Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.csproj" />
+	</ItemGroup>
+	<ItemGroup Condition="'$(BuildingInsideVisualStudio)' != 'true' And '$(DesignTimeBuild)' != 'true'">
+		<Reference Include="@(PlanInstallerAssembly)">
+			<HintPath>$(PlanInstallerDependencyPath)\%(Identity).dll</HintPath>
+		</Reference>
+	</ItemGroup>
+	<Target Name="RestoreScaleTests" BeforeTargets="Restore" Condition="'$(SolutionFileName)' != 'MediaOps Plan.slnx'">
+		<MSBuild Projects="$(ScaleTests)" Targets="Restore" Properties="Configuration=$(Configuration);Version=$(Version)" />
+	</Target>
+	<Target Name="BuildScaleTests" BeforeTargets="BeforeBuild" Condition="'$(SolutionFileName)' != 'MediaOps Plan.slnx'">
+		<MSBuild Projects="$(ScaleTests)" Targets="Build" Properties="Configuration=$(Configuration);Version=$(Version)" />
+	</Target>
+	<Target Name="StagePlanInstallerDependencies" BeforeTargets="ResolveAssemblyReferences" Condition="'$(DesignTimeBuild)' != 'true'">
+		<Copy SourceFiles="@(PlanInstallerAssembly->'$(PlanBuildOutput)\%(Identity).dll')" DestinationFolder="$(PlanInstallerDependencyPath)" SkipUnchangedFiles="true">
+			<Output TaskParameter="CopiedFiles" ItemName="FileWrites" />
+		</Copy>
+	</Target>
+</Project>

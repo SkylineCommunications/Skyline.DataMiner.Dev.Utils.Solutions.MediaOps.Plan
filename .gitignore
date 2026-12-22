@@ -365,3 +365,20 @@ FodyWeavers.xsd
 
 # Local developer configuration (do not commit)
 MediaOps.Local.props
+.env*
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+
+# Python and JavaScript tooling
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Local Spec Kit files
+/.specify/
+/specs/
