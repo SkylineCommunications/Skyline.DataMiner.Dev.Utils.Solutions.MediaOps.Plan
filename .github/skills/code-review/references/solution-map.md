@@ -31,10 +31,11 @@ Plan and Live are independently usable. A referenced or deployed Live DLL does n
 | [DevPack.Protocol](../../../../DevPack.Protocol/) | NuGet library adapting `SLProtocol` to the shared API, not a connector/protocol definition |
 | [DevPack.UnitTesting](../../../../DevPack.UnitTesting/) | Simulation, connection/message handling, in-memory stores and query support; not an executable test suite |
 | [DevPack.Tests](../../../../DevPack.Tests/) | MSTest API/domain tests, simulation-specific tests and tests that can use a real DataMiner Agent |
+| [DevPack.ScaleTests](../../../../DevPack.ScaleTests/) | Simulation tests counting round-trips for DevPack reads used by resource-pool routes; not HTTP endpoint tests |
 | [QAOpsPackage](../../../../QAOpsPackage/) | QAOps `.dmtest`, test-output harvesting and execution pipeline; also builds the `.dmapp` used by legacy regression |
 | [DevPack.Injector](../../../../DevPack.Injector/) | Manual executable/tool; not the test runner or the application installer |
 
-All eight projects target `net48`. The core and adapter projects are libraries; `DevPack.Injector` is an executable. [MediaOps Plan.slnx](../../../../MediaOps%20Plan.slnx) selects the projects. The package ID prefix is `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan`; the namespace is `Skyline.DataMiner.Solutions.MediaOps.Plan`.
+The projects target `net48`. The core and adapter projects are libraries; `DevPack.Injector` is an executable. [MediaOps Plan.slnx](../../../../MediaOps%20Plan.slnx) selects the projects. The package ID prefix is `Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan`; the namespace is `Skyline.DataMiner.Solutions.MediaOps.Plan`.
 
 There are no local application scripts, low-code app archives, Playwright projects or full Plan application installer. Do not apply those projects' review/runner instructions to these libraries merely because an adapter uses the same runtime API.
 

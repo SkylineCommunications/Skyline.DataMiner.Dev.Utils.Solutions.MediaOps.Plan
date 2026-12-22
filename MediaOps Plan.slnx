@@ -8,6 +8,7 @@
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="DevPack.Injector/Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Injector.csproj" />
+    <Project Path="DevPack.ScaleTests/Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.ScaleTests.csproj" />
     <Project Path="DevPack.Tests/Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Tests.csproj" />
     <Project Path="DevPack.UnitTesting/Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.UnitTesting.csproj" />
     <Project Path="QAOpsPackage/QAOpsPackage.csproj">
