@@ -104,7 +104,12 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			section.NodeType = StorageWorkflow.SlcWorkflowIds.Enums.Nodetype.Resource;
 			section.ReferenceId = ResourceId;
 			section.ParentReferenceId = ResourcePoolId;
-			section.ResourceSelectState = HasError
+			section.ResourceSelectState = ToResourceSelectState(HasError);
+		}
+
+		internal static StorageWorkflow.SlcWorkflowIds.Enums.Resourceselectstate? ToResourceSelectState(bool hasError)
+		{
+			return hasError
 				? StorageWorkflow.SlcWorkflowIds.Enums.Resourceselectstate.Error
 				: (StorageWorkflow.SlcWorkflowIds.Enums.Resourceselectstate?)null;
 		}
