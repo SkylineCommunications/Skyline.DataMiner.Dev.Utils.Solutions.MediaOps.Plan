@@ -5,6 +5,7 @@
 	using System.Globalization;
 	using System.Linq;
 
+	using Skyline.DataMiner.Core.DataMinerSystem.Common;
 	using Skyline.DataMiner.Net.Messages;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Net.ResourceManager.Objects;
@@ -13,6 +14,7 @@
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Tools;
 
 	using CoreResource = Skyline.DataMiner.Net.Messages.Resource;
+	using DmsElementState = Skyline.DataMiner.Core.DataMinerSystem.Common.ElementState;
 	using Live = Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
 	using LiveEnums = Skyline.DataMiner.Solutions.MediaOps.Live.API.Enums;
 	using LiveVirtualSignalGroup = Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.ConnectivityManagement.VirtualSignalGroup;
@@ -22,15 +24,32 @@
 	{
 		private const int MaxErrorMessageLength = 300;
 
+		private static readonly string[] StartActionsFailureBlockingErrorCodes =
+		[
+			GenericJobValidationError.ErrorCode,
+			DomResourceNotFoundJobValidationError.ErrorCode,
+			CoreResourceNotFoundJobValidationError.ErrorCode,
+			DomResourceInvalidJobValidationError.ErrorCode,
+			CoreResourceUnavailableJobValidationError.ErrorCode,
+			ResourceElementUnavailableJobValidationError.ErrorCode,
+		];
+
 		private readonly IMediaOpsLiveApi liveApi;
 		private readonly MediaOpsPlanApi planApi;
+		private readonly bool recheckRaisedElementErrorsOnly;
 
 		/// <summary>Initializes a new instance of the <see cref="JobValidator"/> class.</summary>
 		/// <param name="planApi">The MediaOps Plan API used to retrieve validation data.</param>
-		public JobValidator(MediaOpsPlanApi planApi)
+		/// <param name="recheckRaisedElementErrorsOnly">
+		/// When <see langword="true"/> (the revalidation of a job update), only the elements of the resource nodes that
+		/// are flagged on a job that already reports <see cref="ResourceElementUnavailableJobValidationError"/> are read,
+		/// as an update only clears that error and never raises it. This keeps element reads out of ordinary saves.
+		/// </param>
+		public JobValidator(MediaOpsPlanApi planApi, bool recheckRaisedElementErrorsOnly = false)
 		{
 			this.planApi = planApi ?? throw new ArgumentNullException(nameof(planApi));
 			this.liveApi = planApi.LiveApi;
+			this.recheckRaisedElementErrorsOnly = recheckRaisedElementErrorsOnly;
 		}
 
 		/// <summary>Validates jobs using shared bulk reads for all referenced objects.</summary>
@@ -74,7 +93,31 @@
 				}
 			}
 
+			foreach (var result in results.Values)
+			{
+				KeepStartActionsFailureWhileUnresolved(result);
+			}
+
 			return jobList.Select(job => results[job]).ToList().AsReadOnly();
+		}
+
+		// A start actions failure is reported by the Resource Manager, not detected by the validation, so the error that is
+		// already on the job is kept as long as one of its resources is still unavailable (or the validation failed). A job
+		// that is running, completed or canceled no longer has a pending start, so the error is dropped for those jobs (for
+		// example when its removal failed on the transition to running).
+		private static void KeepStartActionsFailureWhileUnresolved(JobValidationResult result)
+		{
+			var existing = result.Job.Errors.FirstOrDefault(error => error.Code == StartActionsFailedJobValidationError.ErrorCode);
+			if (existing == null
+				|| result.Job.State == JobState.Running
+				|| result.Job.State == JobState.Completed
+				|| result.Job.State == JobState.Canceled
+				|| !StartActionsFailureBlockingErrorCodes.Any(result.HasError))
+			{
+				return;
+			}
+
+			result.SetError(new StartActionsFailedJobValidationError(existing.Message));
 		}
 
 		private ValidationContext BuildContext(IReadOnlyCollection<Job> jobs)
@@ -87,6 +130,16 @@
 			var coreResources = planApi.CoreHelpers.ResourceManagerHelper
 				.GetResources(coreResourceIds, id => Skyline.DataMiner.Net.Messages.ResourceExposers.ID.Equal(id))
 				.ToDictionary(resource => resource.ID);
+
+			// Read on every validation (not through the API's cache), as element states change at any time.
+			var elementIds = jobs
+				.SelectMany(job => GetActiveResourceNodes(job, now).Where(node => ChecksElement(job, node)))
+				.Select(node => resources.TryGetValue(node.ResourceId, out var resource) ? GetLinkedElementId(resource) : null)
+				.Where(id => id.HasValue)
+				.Select(id => id.Value)
+				.Distinct()
+				.ToList();
+			var elements = GetElements(elementIds, out var failedElementReads);
 
 			var reservationsByJob = GetReservationsByJob(jobs);
 
@@ -103,7 +156,39 @@
 			var connectedObjects = jobs.SelectMany(job => FlowRuleEvaluator.GetConnectedObjects(job.NodeGraph)).Distinct().ToList();
 			var flowRulesByOwner = FlowRuleEvaluationHandler.ReadByOwner(planApi, connectedObjects);
 
-			return new ValidationContext(now, resources, coreResources, reservationsByJob, virtualSignalGroupsById, liveIsInstalled, new ReferenceDefinitionCache(planApi), flowRulesByOwner);
+			return new ValidationContext(now, resources, coreResources, elements, failedElementReads, ChecksElement, reservationsByJob, virtualSignalGroupsById, liveIsInstalled, new ReferenceDefinitionCache(planApi), flowRulesByOwner);
+		}
+
+		private bool ChecksElement(Job job, JobResourceNode node)
+		{
+			return !recheckRaisedElementErrorsOnly
+				|| (node.HasError && job.Errors.Any(error => error.Code == ResourceElementUnavailableJobValidationError.ErrorCode));
+		}
+
+		// One request per element; an element that doesn't exist (anymore) is left out, so it's reported as not found. Any
+		// other failure is kept per element, so only the jobs that use that element fail their validation.
+		private IReadOnlyDictionary<DmsElementId, IDmsElement> GetElements(IReadOnlyCollection<DmsElementId> elementIds, out IReadOnlyDictionary<DmsElementId, Exception> failedReads)
+		{
+			var elements = new Dictionary<DmsElementId, IDmsElement>();
+			var failures = new Dictionary<DmsElementId, Exception>();
+			foreach (var elementId in elementIds)
+			{
+				try
+				{
+					elements[elementId] = planApi.CoreHelpers.Dms.GetElement(elementId);
+				}
+				catch (ElementNotFoundException)
+				{
+					// Reported as not found.
+				}
+				catch (Exception exception)
+				{
+					failures[elementId] = exception;
+				}
+			}
+
+			failedReads = failures;
+			return elements;
 		}
 
 		/// <summary>Retrieves the reservation of each job.</summary>
@@ -144,6 +229,7 @@
 		private static IReadOnlyCollection<Resource> ValidateResources(Job job, JobValidationResult result, ValidationContext context)
 		{
 			var resources = new Dictionary<Guid, Resource>();
+			var unavailableElements = new Dictionary<Guid, string>();
 			foreach (var node in GetActiveResourceNodes(job, context.Now))
 			{
 				if (!context.Resources.TryGetValue(node.ResourceId, out var resource))
@@ -156,6 +242,20 @@
 				if (resource.State != ResourceState.Complete)
 				{
 					result.SetError(new DomResourceInvalidJobValidationError($"Resource '{resource.Name}' is not in complete state"));
+				}
+
+				if (context.ChecksElement(job, node))
+				{
+					var elementId = GetLinkedElementId(resource);
+					if (elementId.HasValue && context.FailedElementReads.TryGetValue(elementId.Value, out var readFailure))
+					{
+						result.SetError(new GenericJobValidationError(readFailure));
+					}
+					else if (TryGetElementUnavailableReason(resource, context, out var reason))
+					{
+						unavailableElements[resource.Id] = $"'{resource.Name}' ({reason})";
+						result.AddElementUnavailableNodeId(node.Id);
+					}
 				}
 
 				if (resource.CoreResourceId == Guid.Empty)
@@ -173,7 +273,62 @@
 				}
 			}
 
+			if (unavailableElements.Count > 0)
+			{
+				result.SetError(new ResourceElementUnavailableJobValidationError(ComposeElementUnavailableMessage(unavailableElements.Values)));
+			}
+
 			return resources.Values.ToList().AsReadOnly();
+		}
+
+		private static DmsElementId? GetLinkedElementId(Resource resource)
+		{
+			switch (resource)
+			{
+				case ElementResource elementResource when elementResource.AgentId > 0 && elementResource.ElementId > 0:
+					return new DmsElementId(elementResource.AgentId, elementResource.ElementId);
+
+				case VirtualFunctionResource virtualFunctionResource when virtualFunctionResource.AgentId > 0 && virtualFunctionResource.ElementId > 0:
+					return new DmsElementId(virtualFunctionResource.AgentId, virtualFunctionResource.ElementId);
+
+				default:
+					return null;
+			}
+		}
+
+		private static bool TryGetElementUnavailableReason(Resource resource, ValidationContext context, out string reason)
+		{
+			reason = null;
+
+			var elementId = GetLinkedElementId(resource);
+			if (!elementId.HasValue)
+			{
+				return false;
+			}
+
+			if (!context.Elements.TryGetValue(elementId.Value, out var element) || element.State == DmsElementState.Deleted)
+			{
+				reason = $"element {elementId.Value.Value} not found";
+				return true;
+			}
+
+			switch (element.State)
+			{
+				case DmsElementState.Paused:
+				case DmsElementState.Stopped:
+				case DmsElementState.Error:
+					reason = $"element '{element.Name}' is {element.State}";
+					return true;
+
+				default:
+					return false;
+			}
+		}
+
+		private static string ComposeElementUnavailableMessage(IReadOnlyCollection<string> resources)
+		{
+			var message = $"Resources linked to an unavailable element: {String.Join(", ", resources)}.";
+			return message.Length <= MaxErrorMessageLength ? message : $"{resources.Count} resources are linked to an element that is paused, stopped, in error or no longer exists.";
 		}
 
 		private static void ValidateReservation(ReservationInstance reservation, JobValidationResult result)
@@ -624,6 +779,9 @@
 				DateTimeOffset now,
 				IReadOnlyDictionary<Guid, Resource> resources,
 				IReadOnlyDictionary<Guid, CoreResource> coreResources,
+				IReadOnlyDictionary<DmsElementId, IDmsElement> elements,
+				IReadOnlyDictionary<DmsElementId, Exception> failedElementReads,
+				Func<Job, JobResourceNode, bool> checksElement,
 				IReadOnlyDictionary<Job, ReservationInstance> reservationsByJob,
 				IDictionary<Guid, LiveVirtualSignalGroup> virtualSignalGroups,
 				bool liveIsInstalled,
@@ -633,6 +791,9 @@
 				Now = now;
 				Resources = resources;
 				CoreResources = coreResources;
+				Elements = elements;
+				FailedElementReads = failedElementReads;
+				ChecksElement = checksElement;
 				ReservationsByJob = reservationsByJob;
 				VirtualSignalGroups = virtualSignalGroups;
 				LiveIsInstalled = liveIsInstalled;
@@ -643,6 +804,9 @@
 			public DateTimeOffset Now { get; }
 			public IReadOnlyDictionary<Guid, Resource> Resources { get; }
 			public IReadOnlyDictionary<Guid, CoreResource> CoreResources { get; }
+			public IReadOnlyDictionary<DmsElementId, IDmsElement> Elements { get; }
+			public IReadOnlyDictionary<DmsElementId, Exception> FailedElementReads { get; }
+			public Func<Job, JobResourceNode, bool> ChecksElement { get; }
 			public IReadOnlyDictionary<Job, ReservationInstance> ReservationsByJob { get; }
 			public IDictionary<Guid, LiveVirtualSignalGroup> VirtualSignalGroups { get; }
 			public bool LiveIsInstalled { get; }

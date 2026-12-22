@@ -421,6 +421,31 @@ api.Jobs.SetOrchestrationState(jobId, new OrchestrationUpdateDetails
 - Only the error is written: the job isn't revalidated, its reservation and MediaOps Live configuration aren't synchronized, and the error is also added to Completed and Canceled jobs.
 - Every call, ignored update, written error and failure is logged through the logger passed to `api.SetLogger(...)`.
 
+## Job Validation
+
+`api.Jobs.Validate(jobs)` checks jobs against their current dependencies and returns a `JobValidationResult` per job; `result.SyncToJob()` writes the result onto the job (save it with `api.Jobs.Update`). Validation errors are owned by MediaOps: `SyncToJob` adds the ones that apply and removes the ones that no longer do.
+
+- A resource linked to an element (element and virtual function resources) whose element is paused, stopped, in error or no longer exists is reported with `ResourceElementUnavailableJobValidationError` (`J106`). One error lists every affected resource, the resource nodes are flagged (`JobResourceNode.HasError`) and their IDs are in `result.ElementUnavailableNodeIds`. The element states are read from the DataMiner System on every validation.
+- A job update clears the error and the node flags once the element is available again, but never raises them; only a validation does. A save therefore only reads the elements of the flagged nodes of a job that reports `J106`, so ordinary saves don't read element states. When some of those elements recovered, the save replaces `J106` by one that only lists the resources that are still unavailable.
+- When an element can't be read (other than because it doesn't exist), only the jobs that use that element report `GenericJobValidationError` (`J000`). `SyncToJob` then only adds error codes the job doesn't have yet and keeps the existing errors (including their messages) and node flags of such a job, as the validation couldn't establish that they changed.
+
+### Start actions failures
+
+Every job reservation sets its `OnStartActionsFailureEvent` to the `MediaOps_SRM_Scheduling Actions` script, the script that also runs the reservation's start and stop events. When the Resource Manager cannot start the reservation (for example because the element of a resource is not active), it doesn't run the reservation's start event, so the job is not transitioned to running. Instead it runs that script through its `OnSrmStartActionsFailure` entry point, which reports the failure with `api.Jobs.ReportStartActionsFailure(jobId, failures)`:
+
+```csharp
+api.Jobs.ReportStartActionsFailure(jobId, new[]
+{
+    new StartActionsFailure("ResourceElementNotActive", coreResourceId, resourceName),
+});
+```
+
+- The job gets `StartActionsFailedJobValidationError` (`J107`) and the resource nodes of the failing resources are flagged. The job stays Confirmed, so an operator can fix the resource and start the job manually.
+- A job update keeps `J107`. `SyncToJob` keeps it while one of the job's resources is still unavailable (`J000`–`J104`, `J106`) and removes it once they are all available again. The transition of the job to running removes it as well. The node flags it raised follow the same lifetime.
+- `J107` only applies to a job that hasn't started yet. A report for a job that is no longer Confirmed (SRM runs the script asynchronously, so the job can have been started or canceled meanwhile) is ignored and logged, and the validation drops `J107` from a job that is running, completed or canceled.
+- While `J107` is kept, every flagged resource node keeps its flag, also a node that was flagged for another reason that has resolved meanwhile; those flags clear together with `J107`.
+- Reservations saved by an older version get the event on their next save that changes the reservation, or when they are confirmed.
+
 ## Eligible Resources
 
 `api.Resources.GetEligibleResources(EligibleResourcesContext)` finds resources that satisfy a set of capability/capacity requirements for a time range, together with how much of their capacity is already consumed:
