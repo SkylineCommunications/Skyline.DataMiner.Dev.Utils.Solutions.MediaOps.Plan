@@ -126,6 +126,12 @@
 		/// </summary>
 		internal Func<DomInstance, bool>? RejectDomInstanceWrite { get; set; }
 
+		/// <summary>
+		/// Gets or sets the reason of the DOM error that is reported for a rejected instance, for example
+		/// <see cref="DomInstanceError.Reason.StatusChangeNotAllowedForNormalUpdate"/> to mirror a concurrent status transition.
+		/// </summary>
+		internal DomInstanceError.Reason? RejectionReason { get; set; }
+
 		internal int RejectedDomInstanceWrites => Volatile.Read(ref rejectedDomInstanceWrites);
 
 		internal void Reset()
@@ -303,7 +309,13 @@
 				foreach (var id in rejectedIds)
 				{
 					var traceData = new TraceData();
-					traceData.Add(new DomInstanceError { DomInstanceId = id, Message = "Simulated rejection of the DOM instance." });
+					var error = new DomInstanceError { DomInstanceId = id, Message = "Simulated rejection of the DOM instance." };
+					if (RejectionReason.HasValue)
+					{
+						error.ErrorReason = RejectionReason.Value;
+					}
+
+					traceData.Add(error);
 					traceDataPerItem[id] = traceData;
 				}
 

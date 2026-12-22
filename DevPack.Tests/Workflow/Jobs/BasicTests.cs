@@ -1221,7 +1221,7 @@
 			var updated = TestContext.Api.Jobs.Update(job);
 
 			CollectionAssert.AreEquivalent(
-				new[] { TransitionToTentativeJobValidationError.ErrorCode, "LIV101" },
+				new[] { TransitionToTentativeJobValidationError.ErrorCode, StartActionsFailedJobValidationError.ErrorCode, "LIV101" },
 				updated.Errors.Select(error => error.Code).ToArray());
 		}
 

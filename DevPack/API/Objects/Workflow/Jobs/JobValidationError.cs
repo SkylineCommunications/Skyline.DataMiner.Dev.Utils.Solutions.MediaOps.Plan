@@ -20,6 +20,7 @@
 			CoreResourceUnavailableJobValidationError.ErrorCode,
 			QuarantinedReservationJobValidationError.ErrorCode,
 			ResourceElementUnavailableJobValidationError.ErrorCode,
+			StartActionsFailedJobValidationError.ErrorCode,
 			VirtualSignalGroupNotFoundJobValidationError.ErrorCode,
 			VirtualSignalGroupInvalidRoleJobValidationError.ErrorCode,
 			TransitionToTentativeJobValidationError.ErrorCode,
