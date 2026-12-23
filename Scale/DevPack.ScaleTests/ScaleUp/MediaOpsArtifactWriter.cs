@@ -5,7 +5,7 @@ namespace DevPack.ScaleTests.ScaleUp
 	/// <summary>
 	/// Creates batches through Plan so its normal lifecycle handles core resources and reservations.
 	/// </summary>
-	internal sealed class MediaOpsArtifactWriter : IMediaOpsArtifactWriter
+	internal sealed class MediaOpsArtifactWriter : IArtifactWriter
 	{
 		private readonly IMediaOpsPlanApi api;
 
@@ -50,6 +50,12 @@ namespace DevPack.ScaleTests.ScaleUp
 			var drafts = api.Jobs.Create(jobs);
 			var tentative = api.Jobs.SaveAsTentative(drafts);
 			api.Jobs.Confirm(tentative);
+		}
+
+		public void DeleteResources(IReadOnlyCollection<Guid> resourceIds)
+		{
+			api.Resources.Deprecate(resourceIds);
+			api.Resources.Delete(resourceIds);
 		}
 	}
 }

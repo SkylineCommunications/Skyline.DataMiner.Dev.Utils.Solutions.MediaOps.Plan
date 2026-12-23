@@ -26,12 +26,12 @@ namespace DevPack.ScaleTests
 			connection.Authenticate(user, password, String.Empty);
 			connection.Subscribe();
 
-			var api = connection.GetMediaOpsPlanApi();
+			var api = new MediaOpsPlanApi(connection);
 			var started = DateTime.UtcNow;
 			var attempts = new List<Attempt>();
 			var sampler = new SystemSampler();
 			using var progress = new RunProgress(sampler);
-			var workload = new MediaOpsWorkload(api, new MediaOpsArtifactWriter(api), started, progress.Log);
+			var workload = new MediaOpsWorkload(api, new ArtifactWriter(api), started, progress.Log);
 
 			using (sampler)
 			{

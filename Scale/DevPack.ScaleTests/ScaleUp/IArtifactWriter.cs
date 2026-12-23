@@ -3,9 +3,9 @@ namespace DevPack.ScaleTests.ScaleUp
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 
 	/// <summary>
-	/// Lets the workload describe Plan objects without managing their persistence or state transitions.
+	/// Persists the synthetic dataset and removes its resources after the last load.
 	/// </summary>
-	internal interface IMediaOpsArtifactWriter
+	internal interface IArtifactWriter
 	{
 		void Write(IReadOnlyCollection<Capability> capabilities);
 
@@ -18,5 +18,7 @@ namespace DevPack.ScaleTests.ScaleUp
 		void Write(IReadOnlyCollection<Workflow> workflows);
 
 		void Write(IReadOnlyCollection<Job> jobs);
+
+		void DeleteResources(IReadOnlyCollection<Guid> resourceIds);
 	}
 }

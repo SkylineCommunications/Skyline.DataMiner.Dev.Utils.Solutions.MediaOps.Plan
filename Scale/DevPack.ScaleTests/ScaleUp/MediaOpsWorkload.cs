@@ -15,7 +15,7 @@ namespace DevPack.ScaleTests.ScaleUp
 		private const int BatchSize = 100;
 
 		private readonly IMediaOpsPlanApi api;
-		private readonly IMediaOpsArtifactWriter writer;
+		private readonly IArtifactWriter writer;
 		private readonly Action<string> log;
 		private readonly Random random = new Random(42);
 		private readonly DateTime day;
@@ -26,7 +26,7 @@ namespace DevPack.ScaleTests.ScaleUp
 		private readonly List<Guid> poolIds = [];
 		private readonly List<Resource> resources = [];
 
-		internal MediaOpsWorkload(IMediaOpsPlanApi api, IMediaOpsArtifactWriter writer, DateTime startedUtc, Action<string> log)
+		internal MediaOpsWorkload(IMediaOpsPlanApi api, IArtifactWriter writer, DateTime startedUtc, Action<string> log)
 		{
 			this.api = api;
 			this.writer = writer;
@@ -76,8 +76,7 @@ namespace DevPack.ScaleTests.ScaleUp
 			foreach (var batch in resources.Batch(BatchSize))
 			{
 				var ids = batch.Select(resource => resource.Id).ToArray();
-				api.Resources.Deprecate(ids);
-				api.Resources.Delete(ids);
+				writer.DeleteResources(ids);
 				deleted += ids.Length;
 				log($"Resources deleted: {deleted}/{resources.Count}");
 			}
