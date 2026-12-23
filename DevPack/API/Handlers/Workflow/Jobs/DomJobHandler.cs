@@ -30,6 +30,9 @@
 		private readonly HashSet<Guid> jobIdsWithCoreChanges = new HashSet<Guid>();
 		private JobState synchronizationPreviousState;
 
+		// Set for a state synchronization, which must let the exceptions that end the calling script through.
+		private bool rethrowScriptTermination;
+
 		// The jobs this call moved to Running because their reservation was Ongoing, with their Running instance.
 		private readonly Dictionary<Guid, DomJob> domJobsMovedToRunningById = new Dictionary<Guid, DomJob>();
 
@@ -157,7 +160,7 @@
 
 		internal static bool TrySynchronizeState(MediaOpsPlanApi planApi, Job job, bool requireLock, out JobState previousState, out DomInstanceBulkOperationResult<DomJob> result)
 		{
-			var handler = new DomJobHandler(planApi);
+			var handler = new DomJobHandler(planApi) { rethrowScriptTermination = true };
 			handler.SynchronizeState(job, requireLock);
 			previousState = handler.synchronizationPreviousState;
 			result = new DomInstanceBulkOperationResult<DomJob>(handler.SuccessfulItems, handler.UnsuccessfulItems, handler.TraceDataPerItem);
@@ -485,7 +488,7 @@
 
 				planApi.Logger.Warning(this, $"Failed to remove the start actions failure error from job {domJob.ID.Id}.");
 			}
-			catch (Exception ex)
+			catch (Exception ex) when (!rethrowScriptTermination || !ex.IsScriptTermination())
 			{
 				planApi.Logger.Warning(this, $"Failed to remove the start actions failure error from job {domJob.ID.Id}: {ex}");
 			}
@@ -1489,7 +1492,7 @@
 				exception = null;
 				return true;
 			}
-			catch (Exception ex)
+			catch (Exception ex) when (!rethrowScriptTermination || !ex.IsScriptTermination())
 			{
 				exception = ex;
 			}
