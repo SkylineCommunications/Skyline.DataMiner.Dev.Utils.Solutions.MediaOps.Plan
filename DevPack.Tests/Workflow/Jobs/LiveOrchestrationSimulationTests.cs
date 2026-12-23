@@ -1119,9 +1119,10 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 
 			// Written straight to DOM: the API doesn't store a job without a start time.
 			var domHelper = ((MediaOpsPlanApi)setup.Api).DomHelpers.SlcWorkflowHelper;
-			var domJob = domHelper.GetJobs([malformed.Id]).Single();
-			domJob.JobInfo.JobStart = null;
-			domHelper.DomHelper.DomInstances.Update(domJob.ToInstance());
+			var instance = domHelper.DomHelper.DomInstances.Read(DomInstanceExposers.Id.Equal(malformed.Id)).Single();
+			var jobInfo = new JobInfoSection(instance.Sections.Single(x => SlcWorkflowIds.Sections.JobInfo.Id.Equals(x.SectionDefinitionID)));
+			jobInfo.JobStart = null;
+			domHelper.DomHelper.DomInstances.Update(instance);
 			Assert.IsNull(domHelper.GetJobs([malformed.Id]).Single().JobInfo.JobStart, "Expected the stored job to have no start time.");
 
 			var exception = Assert.ThrowsException<JobStateSynchronizationException>(() => setup.Api.Jobs.SynchronizeState([first.Id, malformed.Id, last.Id]));
