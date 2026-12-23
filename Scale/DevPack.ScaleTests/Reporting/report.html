@@ -8,24 +8,29 @@
         body { margin: 2rem auto; padding: 0 1rem; max-width: 74rem; color: #203247; font: 15px/1.5 system-ui, sans-serif; }
         h1 { margin-bottom: 0; }
         p { margin-top: .3rem; color: #475970; }
-        h2, summary { margin: 1.4rem 0 .6rem; font-size: 1.15rem; font-weight: 650; }
+        h2 { margin: 1.4rem 0 .6rem; font-size: 1.15rem; font-weight: 650; }
         h3 { font-size: 1rem; margin-bottom: .4rem; }
-        summary { cursor: pointer; color: #075994; }
+        label { font-weight: 600; }
+        select { min-width: 10rem; margin: 0 0 .6rem .4rem; padding: .35rem .5rem; border: 2px solid #3474c4; border-radius: .3rem; background: white; color: inherit; font: inherit; cursor: pointer; }
+        select:hover { border-color: #075994; background: #f1f7fc; }
         .scroll { overflow: auto; max-height: 32rem; }
         table { width: 100%; border-spacing: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
         td, th { padding: .4rem .65rem; border-bottom: 1px solid #dce3eb; }
         th { position: sticky; top: 0; padding: 0; background: #e9f1f9; }
         th button { width: 100%; padding: .4rem .65rem; border: 0; background: transparent; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
         th button:hover, th[aria-sort] { background: #d7e9f8; color: #075994; }
-        button:focus-visible { outline: 2px solid #075994; outline-offset: -2px; }
+        button:focus-visible, select:focus-visible { outline: 2px solid #075994; outline-offset: -2px; }
+        select:focus-visible { outline-offset: 2px; }
         th button::after { content: '↕'; margin-left: .35em; color: #60778d; }
         th[aria-sort="ascending"] button::after { content: '↑'; color: inherit; }
         th[aria-sort="descending"] button::after { content: '↓'; color: inherit; }
         td:first-child, th:first-child { text-align: left; }
         tr:hover { background: #f1f7fc; }
         tfoot { font-weight: 650; background: #f1f7fc; }
-        td.link { padding: 0; }
-        td button { width: 100%; padding: .4rem .65rem; border: 0; background: transparent; color: #075994; font: inherit; text-decoration: underline; text-align: inherit; cursor: pointer; }
+        td.link { padding: 0; background: #edf5fc; cursor: pointer; }
+        td.link:is(:hover, :focus-within), #calls tbody tr:hover td.link { background: #d7e9f8; }
+        td button { width: 100%; padding: .4rem .65rem; border: 0; background: transparent; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
+        #measured td, #booking td { white-space: normal; }
         #calls tbody tr { cursor: pointer; }
         #calls td:last-child { color: #a43119; white-space: normal; text-align: left; }
         dialog { width: min(42rem, 88vw); padding: 1.25rem; border: 0; border-radius: .65rem; color: inherit; overflow-wrap: anywhere; }
@@ -45,41 +50,41 @@
         figure { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr)); column-gap: 2rem; margin: 1rem 0; font-size: .875rem; font-variant-numeric: tabular-nums; }
         figcaption { grid-column: 1 / -1; margin-bottom: .5rem; color: #475970; }
         .operation { padding: .4rem 0; border-top: 1px solid #dce3eb; overflow-wrap: anywhere; }
-        .bar { display: grid; grid-template-columns: 4rem minmax(0, 1fr) 6rem; align-items: center; font-size: .8125rem; line-height: 1.35; color: #475970; }
-        .fill { height: .65rem; border-radius: 0 3px 3px 0; background: #087e80; }
-        .bar:nth-child(2) .fill { background: #3474c4; }
-        .bar:nth-child(3) .fill { background: #cf6a24; }
+        .operation > div { display: grid; grid-template-columns: 4rem minmax(0, 1fr) minmax(6rem, max-content); column-gap: .4rem; align-items: center; font-size: .8125rem; line-height: 1.35; color: #475970; }
+        .bar { display: contents; }
+        [data-load="Low"] { --load-color: #087e80; }
+        [data-load="Medium"] { --load-color: #3474c4; }
+        [data-load="High"] { --load-color: #cf6a24; }
+        .fill { height: .65rem; border-radius: 0 3px 3px 0; background: var(--load-color); }
+        #levels td:first-child::before { content: ''; display: inline-block; width: .7rem; height: .7rem; margin-right: .45rem; border-radius: 2px; background: var(--load-color); }
         .bar span:last-child { text-align: right; color: #203247; }
     </style>
 </head>
 <body>
     <h1>MediaOps Plan API Scale Tests</h1>
-    <p id="run" role="status">Extract latest.zip and open its report.html, or choose the extracted run.json below.</p>
-    <input id="file" type="file" accept=".json,application/json" aria-label="Open run.json" hidden>
+    <p id="run" role="status">Extract latest.zip and open its report.html, or choose the extracted metrics JSON file below.</p>
+    <input id="file" type="file" accept=".json,application/json" aria-label="Open metrics JSON" hidden>
     <main hidden>
         <h2>Workload</h2>
         <div class="scroll"><table id="levels"></table></div>
-        <h2>Stage durations</h2>
-        <p>Seconds per load, including the time between calls during measurement.</p>
-        <div class="scroll"><table id="durations"></table></div>
-        <h2>Measured calls</h2>
-        <p>Times in milliseconds for successful calls. Failure rates include every attempted call. Select Min or Max to inspect the call and the nearest system sample.</p>
-        <figure id="measured-chart"></figure>
-        <h3>Low</h3>
-        <div class="scroll"><table id="measured-low" aria-label="Low load API calls"></table></div>
-        <h3>Medium</h3>
-        <div class="scroll"><table id="measured-medium" aria-label="Medium load API calls"></table></div>
-        <h3>High</h3>
-        <div class="scroll"><table id="measured-high" aria-label="High load API calls"></table></div>
         <h2>Full booking</h2>
         <p>From resource selection through confirmation and readback. Excludes the batch read and job deletion.</p>
         <figure id="booking-chart"></figure>
         <div class="scroll"><table id="booking" aria-label="Full booking statistics"></table></div>
-        <details>
-            <summary>Individual calls</summary>
-            <p>Select a call to see the machine and process readings nearest to its start.</p>
-            <div class="scroll"><table id="calls"></table></div>
-        </details>
+        <h2>Measured calls</h2>
+        <p>Latency includes successful calls only. Failure rates include every attempted call. Select Min or Max to inspect the call and the nearest system sample.</p>
+        <figure id="measured-chart"></figure>
+        <label for="measured-load">Load</label>
+        <select id="measured-load" aria-label="Load for measured calls" aria-controls="measured"></select>
+        <div class="scroll"><table id="measured" aria-label="Measured API calls" hidden></table></div>
+        <h2>Stage durations</h2>
+        <p>Measurement includes the time between calls.</p>
+        <div class="scroll"><table id="durations"></table></div>
+        <h2>Individual calls</h2>
+        <p>Select a call to see the machine and process readings nearest to its start.</p>
+        <label for="calls-load">Load</label>
+        <select id="calls-load" aria-label="Load for individual calls" aria-controls="calls"></select>
+        <div class="scroll"><table id="calls" aria-label="Individual calls" hidden></table></div>
     </main>
     <dialog id="call-details" aria-labelledby="call-title">
         <form method="dialog"><button autofocus>Close</button></form>
@@ -106,10 +111,35 @@
         const dialog = document.getElementById('call-details');
         const mib = 1024 * 1024;
         const textOrder = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
-        const decimals = {
-            'Failed %': 2, Min: 3, Average: 3, Median: 3, P95: 3, Max: 3, ms: 3,
-            Setup: 3, Measurement: 3, Cleanup: 3, Total: 3, 'CPU %': 2, 'Private MiB': 1
+        const stageNumber = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
+        const formats = {
+            Setup: stageDuration, Measurement: stageDuration, Cleanup: stageDuration, Total: stageDuration,
+            Min: callDuration, Average: callDuration, Median: callDuration, P95: callDuration, Max: callDuration,
+            Duration: callDuration, 'Failed %': n => n?.toFixed(2), 'CPU %': n => n?.toFixed(2), 'Private MiB': n => n?.toFixed(1)
         };
+
+        function stageDuration(ms) {
+            if (ms >= 3600000) {
+                return `${stageNumber.format(ms / 3600000)} h`;
+            }
+            if (ms >= 60000) {
+                return `${stageNumber.format(ms / 60000)} m`;
+            }
+            if (ms >= 1000) {
+                return `${stageNumber.format(ms / 1000)} s`;
+            }
+
+            return `${stageNumber.format(ms)} ms`;
+        }
+
+        function callDuration(ms, digits = 3) {
+            if (ms == null) {
+                return '–';
+            }
+
+            const seconds = ms > 1000 ? ` (${(ms / 1000).toFixed(3)}\u00a0s)` : '';
+            return `${ms.toFixed(digits)}\u00a0ms${seconds}`;
+        }
 
         function compare(a, b, direction, isUtc) {
             const missingA = a == null || a === '';
@@ -134,9 +164,8 @@
             const entries = rows.map((values, index) => {
                 const row = body.insertRow();
                 for (const [column, value] of values.entries()) {
-                    const digits = decimals[headers[column]];
-                    const display = digits == null ? value : value?.toFixed(digits);
-                    row.insertCell().textContent = display ?? '–';
+                    const format = formats[headers[column]];
+                    row.insertCell().textContent = format?.(value) ?? value ?? '–';
                 }
 
                 decorate?.(row, index);
@@ -168,14 +197,14 @@
         function latencyChart(id, groups, levels) {
             const chart = document.getElementById(id + '-chart');
             const caption = document.createElement('figcaption');
-            caption.textContent = 'Average latency (ms). Each operation has its own scale, from zero to its slowest level.';
+            caption.textContent = 'P95 latency. Each operation has its own scale, from zero to its highest p95 across loads.';
             chart.replaceChildren(caption);
 
             const operations = new Set(groups.map(group => group.operation));
 
             for (const operation of operations) {
-                const averages = groups.filter(s => s.operation === operation);
-                const maximum = Math.max(0, ...averages.map(s => s.average ?? 0));
+                const summaries = groups.filter(s => s.operation === operation);
+                const maximum = Math.max(0, ...summaries.map(s => s.p95 ?? 0));
                 const group = document.createElement('div');
                 group.className = 'operation';
                 const label = document.createElement('strong');
@@ -183,15 +212,16 @@
                 const bars = document.createElement('div');
 
                 for (const level of levels) {
-                    const average = averages.find(s => s.level === level.name)?.average;
+                    const p95 = summaries.find(s => s.level === level.name)?.p95;
                     const bar = document.createElement('div');
                     bar.className = 'bar';
+                    bar.dataset.load = level.name;
                     const fill = document.createElement('span');
                     fill.className = 'fill';
-                    fill.style.width = maximum ? `${100 * (average ?? 0) / maximum}%` : '0%';
+                    fill.style.width = maximum ? `${100 * (p95 ?? 0) / maximum}%` : '0%';
 
                     const value = document.createElement('span');
-                    value.textContent = average?.toFixed(3) ?? '–';
+                    value.textContent = callDuration(p95);
                     bar.append(level.name, fill, value);
                     bars.append(bar);
                 }
@@ -205,8 +235,8 @@
             const stages = ['Setup', 'Measurement', 'Cleanup'];
             const rows = run.levels.map(level => {
                 const durations = run.durations.filter(d => d.level === level.name);
-                const seconds = stages.map(stage => durations.find(d => d.stage === stage).milliseconds / 1000);
-                return [level.name, ...seconds, seconds.reduce((sum, value) => sum + value, 0)];
+                const times = stages.map(stage => durations.find(d => d.stage === stage).milliseconds);
+                return [level.name, ...times, times.reduce((sum, value) => sum + value, 0)];
             });
 
             table('durations', ['Level', ...stages, 'Total'], rows);
@@ -214,7 +244,7 @@
             footer.insertCell().textContent = 'All loads';
             for (let i = 1; i < rows[0].length; i++) {
                 const sum = rows.reduce((total, row) => total + row[i], 0);
-                footer.insertCell().textContent = sum.toFixed(3);
+                footer.insertCell().textContent = stageDuration(sum);
             }
         }
 
@@ -227,7 +257,7 @@
         function showCall(attempt, samples) {
             document.getElementById('call-title').textContent = attempt.operation;
             document.getElementById('call-info').textContent =
-                `${attempt.level} · Round ${attempt.round} · ${attempt.milliseconds.toFixed(4)} ms · ${attempt.startUtc}`;
+                `${attempt.level} · Round ${attempt.round} · ${callDuration(attempt.milliseconds, 4)} · ${attempt.startUtc}`;
             document.getElementById('call-error').textContent = attempt.error ?? '';
 
             const start = utcTicks(attempt.startUtc);
@@ -290,26 +320,47 @@
             });
         }
 
+        function loadSelector(id, levels, showTable) {
+            const select = document.getElementById(id + '-load');
+            const target = document.getElementById(id);
+            select.replaceChildren(new Option('Select load...', ''), ...levels.map(level => new Option(level.name, level.name)));
+            target.hidden = true;
+
+            select.onchange = () => {
+                target.hidden = !select.value;
+                if (select.value) {
+                    showTable(select.value);
+                }
+            };
+        }
+
+        function individualCalls(run, level) {
+            const attempts = run.attempts.filter(a => a.level === level);
+            const rows = attempts.map(a => [a.startUtc, a.level, a.round, a.operation, a.milliseconds, a.error ?? '']);
+            table('calls', ['Start UTC', 'Level', 'Round', 'Operation', 'Duration', 'Error'], rows,
+                (row, index) => linkCall(row.cells[3], attempts[index], run.samples, row));
+        }
+
         function render(run) {
             table('levels', ['Level', 'Resources', 'Pools', 'Workflows', 'Confirmed jobs', 'From workflows', 'Nodes per job / workflow', 'Capabilities', 'Capacities'],
-                run.levels.map(l => [l.name, l.resources, l.pools, l.workflows, l.jobs, l.workflowJobs, l.nodeCounts.join(' / '), l.capabilities, l.capacities]));
-            stageDurations(run);
+                run.levels.map(l => [l.name, l.resources, l.pools, l.workflows, l.jobs, l.workflowJobs, l.nodeCounts.join(' / '), l.capabilities, l.capacities]),
+                (row, index) => {
+                    row.dataset.load = run.levels[index].name;
+                });
 
-            const api = run.summaries.filter(s => s.operation !== 'Booking.Confirmed');
             const bookings = run.summaries.filter(s => s.operation === 'Booking.Confirmed');
-            latencyChart('measured', api, run.levels);
-            for (const level of run.levels) {
-                timings(run, 'measured-' + level.name.toLowerCase(), api.filter(s => s.level === level.name));
-            }
-
             latencyChart('booking', bookings, run.levels);
             timings(run, 'booking', bookings);
 
-            const calls = run.attempts.map(a => [a.startUtc, a.level, a.round, a.operation, a.milliseconds, a.error ?? '']);
-            table('calls', ['Start UTC', 'Level', 'Round', 'Operation', 'ms', 'Error'], calls,
-                (row, index) => linkCall(row.cells[3], run.attempts[index], run.samples, row));
+            const api = run.summaries.filter(s => s.operation !== 'Booking.Confirmed');
+            latencyChart('measured', api, run.levels);
+            loadSelector('measured', run.levels, level => timings(run, 'measured', api.filter(s => s.level === level)));
 
-            runInfo.textContent = `${run.machineName} · ${run.startedUtc} · ${run.roundsPerLevel} rounds per load`;
+            stageDurations(run);
+            loadSelector('calls', run.levels, level => individualCalls(run, level));
+
+            const source = run.environment && run.commitSha ? `${run.environment} · ${run.commitSha.slice(0, 8)} · ` : '';
+            runInfo.textContent = `${source}${run.machineName} · ${run.startedUtc} · ${run.roundsPerLevel} rounds per load`;
             file.hidden = true;
             document.querySelector('main').hidden = false;
         }
@@ -323,7 +374,7 @@
             try {
                 render(JSON.parse(await selected.text()));
             } catch {
-                runInfo.textContent = 'Could not read this report. Choose run.json from the extracted latest.zip.';
+                runInfo.textContent = 'Could not read this report. Choose the metrics JSON file from the extracted latest.zip.';
             }
         }
 

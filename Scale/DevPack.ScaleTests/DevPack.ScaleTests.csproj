@@ -11,11 +11,17 @@
 	</PropertyGroup>
 	<ItemGroup>
 		<EmbeddedResource Include="Reporting\report.html" />
+		<EmbeddedResource Include="Reporting\trends.html" />
 		<Reference Include="System.IO.Compression" />
 		<PackageReference Include="Newtonsoft.Json" />
 		<PackageReference Include="Skyline.DataMiner.CICD.Tools.WinEncryptedKeys.Lib" />
 		<PackageReference Include="Skyline.DataMiner.Dev.Common" />
 		<PackageReference Include="Skyline.DataMiner.Utils.PerformanceAnalyzer" />
+	</ItemGroup>
+	<!-- QAOps runs the packaged assembly on a different machine from the GitHub runner. -->
+	<ItemGroup Condition="'$(SCALE_ENVIRONMENT)' != '' And '$(GITHUB_SHA)' != ''">
+		<AssemblyMetadata Include="ScaleEnvironment" Value="$(SCALE_ENVIRONMENT)" />
+		<AssemblyMetadata Include="CommitSha" Value="$(GITHUB_SHA)" />
 	</ItemGroup>
 	<ItemGroup>
 	  <ProjectReference Include="..\..\DevPack\Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.csproj" />

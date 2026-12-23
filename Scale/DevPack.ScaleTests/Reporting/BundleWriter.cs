@@ -1,6 +1,8 @@
 namespace DevPack.ScaleTests.Reporting
 {
 	using System.IO.Compression;
+	using System.Reflection;
+	using System.Text.RegularExpressions;
 
 	using DevPack.ScaleTests.Configuration;
 	using DevPack.ScaleTests.Measurements;
@@ -20,6 +22,8 @@ namespace DevPack.ScaleTests.Reporting
 		{
 			var run = new
 			{
+				Environment = BuildMetadata("ScaleEnvironment"),
+				CommitSha = BuildMetadata("CommitSha"),
 				StartedUtc = startedUtc,
 				Environment.MachineName,
 				Levels = ScaleLevel.All,
@@ -38,13 +42,36 @@ namespace DevPack.ScaleTests.Reporting
 
 			string path = Path.Combine(OutputDirectory, "latest.zip");
 
-			using var template = typeof(BundleWriter).Assembly.GetManifestResourceStream("DevPack.ScaleTests.Reporting.report.html");
-			using var reader = new StreamReader(template);
 			using var archive = new ZipArchive(File.Create(path), ZipArchiveMode.Create);
-			Write(archive, "run.json", json);
-			Write(archive, "report.html", reader.ReadToEnd().Replace("<!--RUN-->", json));
+			Write(archive, MetricsFileName(run.Environment, run.CommitSha, startedUtc), json);
+			Write(archive, "report.html", ReadTemplate("report.html").Replace("<!--RUN-->", json));
+			Write(archive, "trends.html", ReadTemplate("trends.html"));
 
 			return path;
+		}
+
+		private static string? BuildMetadata(string key)
+		{
+			return typeof(BundleWriter).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+				.SingleOrDefault(attribute => attribute.Key == key)?.Value;
+		}
+
+		private static string MetricsFileName(string? environment, string? commitSha, DateTime startedUtc)
+		{
+			if (environment == null || commitSha == null)
+			{
+				return "run.json";
+			}
+
+			string name = Regex.Replace(environment, @"[^\p{L}\p{N}._-]+", "-");
+			return $"{name}_{commitSha.Substring(0, 8)}_{startedUtc:yyyyMMdd-HHmmss}.json";
+		}
+
+		private static string ReadTemplate(string name)
+		{
+			using var template = typeof(BundleWriter).Assembly.GetManifestResourceStream($"DevPack.ScaleTests.Reporting.{name}");
+			using var reader = new StreamReader(template);
+			return reader.ReadToEnd();
 		}
 
 		private static void Write(ZipArchive archive, string name, string content)

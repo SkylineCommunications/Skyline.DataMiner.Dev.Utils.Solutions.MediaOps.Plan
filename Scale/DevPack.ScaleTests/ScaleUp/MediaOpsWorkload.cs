@@ -17,7 +17,7 @@ namespace DevPack.ScaleTests.ScaleUp
 		private readonly IMediaOpsPlanApi api;
 		private readonly IMediaOpsArtifactWriter writer;
 		private readonly Action<string> log;
-		private readonly Random random = new();
+		private readonly Random random = new Random(42);
 		private readonly DateTime day;
 		private readonly DateTime bookingStart;
 		private readonly string prefix;

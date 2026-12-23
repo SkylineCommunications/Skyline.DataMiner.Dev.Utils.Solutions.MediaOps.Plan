@@ -44,6 +44,7 @@ jobs:
 
       - name: Build scale package
         env:
+          SCALE_ENVIRONMENT: ${{ inputs.target_env }}
           skyline__sdk__dataminertoken: ${{ secrets.SKYLINE__SDK__DATAMINERTOKEN }}
         run: >-
           dotnet build Scale/QAOpsScalePackage/QAOpsScalePackage.csproj -c Release
