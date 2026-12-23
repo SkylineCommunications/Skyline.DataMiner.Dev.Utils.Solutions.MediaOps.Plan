@@ -25,8 +25,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		/// <exception cref="ArgumentNullException"><paramref name="jobIds"/> is <see langword="null"/>.</exception>
 		/// <exception cref="ArgumentException"><paramref name="jobIds"/> contains <see cref="Guid.Empty"/>.</exception>
 		/// <exception cref="JobStateSynchronizationException">
-		/// One or more jobs do not exist or could not be reconciled. Thrown after all jobs were handled. Jobs that are
-		/// not Confirmed or Running are not locked, so for those the exception reports the state that was read before.
+		/// One or more jobs do not exist or could not be reconciled. Thrown after all jobs were handled.
 		/// </exception>
 		IReadOnlyCollection<Job> SynchronizeState(IEnumerable<Guid> jobIds);
 	}
@@ -82,7 +81,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		/// <returns>The stored job after reconciliation.</returns>
 		/// <exception cref="ArgumentNullException"><paramref name="jobs"/> is <see langword="null"/>.</exception>
 		/// <exception cref="ArgumentException"><paramref name="jobId"/> is <see cref="Guid.Empty"/>.</exception>
-		/// <exception cref="MediaOpsException">The job does not exist or could not be reconciled.</exception>
+		/// <exception cref="JobStateSynchronizationException">The job does not exist or could not be reconciled.</exception>
 		/// <exception cref="NotSupportedException">The repository does not support state reconciliation.</exception>
 		public static Job SynchronizeState(this IJobsRepository jobs, Guid jobId)
 		{
@@ -110,7 +109,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		/// <returns>The observed states and the reconciled job.</returns>
 		/// <exception cref="ArgumentNullException"><paramref name="jobs"/> is <see langword="null"/>.</exception>
 		/// <exception cref="ArgumentException"><paramref name="jobId"/> is <see cref="Guid.Empty"/>.</exception>
-		/// <exception cref="MediaOpsException">The job does not exist or could not be reconciled.</exception>
+		/// <exception cref="JobStateSynchronizationException">The job does not exist or could not be reconciled.</exception>
 		/// <exception cref="NotSupportedException">The repository does not support detailed reconciliation.</exception>
 		public static JobStateSynchronizationResult SynchronizeStateWithResult(this IJobsRepository jobs, Guid jobId)
 		{
@@ -159,14 +158,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				throw new ArgumentException("The job ID cannot be empty.", nameof(jobId));
 			}
 
-			try
-			{
-				return synchronize([jobId]).Single();
-			}
-			catch (MediaOpsBulkException<Guid> ex)
-			{
-				throw ex.Result.CreateSingleException(jobId);
-			}
+			return synchronize([jobId]).Single();
 		}
 	}
 }

@@ -158,25 +158,19 @@
 			return !result.HasFailures;
 		}
 
-		internal static bool TrySynchronizeState(MediaOpsPlanApi planApi, Job job, bool requireLock, out JobState previousState, out DomInstanceBulkOperationResult<DomJob> result)
+		internal static bool TrySynchronizeState(MediaOpsPlanApi planApi, Guid jobId, out JobState previousState, out DomInstanceBulkOperationResult<DomJob> result)
 		{
 			var handler = new DomJobHandler(planApi) { rethrowScriptTermination = true };
-			handler.SynchronizeState(job, requireLock);
+			handler.SynchronizeState(jobId);
 			previousState = handler.synchronizationPreviousState;
 			result = new DomInstanceBulkOperationResult<DomJob>(handler.SuccessfulItems, handler.UnsuccessfulItems, handler.TraceDataPerItem);
 			return !result.HasFailures;
 		}
 
-		private void SynchronizeState(Job job, bool requireLock)
+		private void SynchronizeState(Guid jobId)
 		{
-			if (!requireLock && job.State != JobState.Confirmed && job.State != JobState.Running)
-			{
-				synchronizationPreviousState = job.State;
-				ReportSuccess(job.OriginalInstance);
-				return;
-			}
-
-			var lockResult = planApi.LockManager.LockAndExecute([job], SynchronizeStateLocked);
+			// The job is only needed for its lock, so it isn't read here; the stored job is read under the lock.
+			var lockResult = planApi.LockManager.LockAndExecute([new Job(jobId)], SynchronizeStateLocked);
 			ReportError(lockResult);
 		}
 

@@ -7,6 +7,7 @@
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.Apps.ManagerStore.Select;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
+	using Skyline.DataMiner.SDM;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API.Querying;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.ActivityHelper;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
@@ -35,15 +36,10 @@
 
 		public IReadOnlyCollection<Job> SynchronizeState(IEnumerable<Guid> jobIds)
 		{
-			return SynchronizeStateCore(jobIds, false).Select(x => x.Job).ToList();
+			return SynchronizeStateWithResult(jobIds).Select(x => x.Job).ToList();
 		}
 
 		public IReadOnlyCollection<JobStateSynchronizationResult> SynchronizeStateWithResult(IEnumerable<Guid> jobIds)
-		{
-			return SynchronizeStateCore(jobIds, true);
-		}
-
-		private IReadOnlyCollection<JobStateSynchronizationResult> SynchronizeStateCore(IEnumerable<Guid> jobIds, bool requireLock)
 		{
 			if (jobIds == null)
 			{
@@ -61,7 +57,7 @@
 				return [];
 			}
 
-			var jobsById = Read(ids).ToDictionary(x => x.Id);
+			var existingIds = ReadExistingIds(ids);
 			var results = new List<JobStateSynchronizationResult>(ids.Count);
 			var failures = new Dictionary<Guid, MediaOpsTraceData>();
 
@@ -69,7 +65,7 @@
 			// affect the others.
 			foreach (var id in ids)
 			{
-				if (!jobsById.TryGetValue(id, out var job))
+				if (!existingIds.Contains(id))
 				{
 					failures[id] = CreateTraceData(new JobNotFoundError { Id = id, ErrorMessage = $"Job with ID '{id}' no longer exists." });
 					continue;
@@ -77,13 +73,13 @@
 
 				try
 				{
-					if (DomJobHandler.TrySynchronizeState(PlanApi, job, requireLock, out var previousState, out var result))
+					if (DomJobHandler.TrySynchronizeState(PlanApi, id, out var previousState, out var result))
 					{
 						results.Add(new JobStateSynchronizationResult(previousState, new Job(PlanApi, result.SuccessfulItems.Single())));
 					}
 					else
 					{
-						failures[id] = result.CreateSingleException(id).TraceData;
+						failures[id] = result.TraceDataPerItem[id];
 					}
 				}
 				catch (Exception ex) when (!ex.IsScriptTermination())
@@ -101,6 +97,15 @@
 			return results;
 
 			static MediaOpsTraceData CreateTraceData(MediaOpsErrorData error) => new MediaOpsTraceData { ErrorData = [error] };
+		}
+
+		// Only selects the IDs: a stored job that can't be parsed must only fail its own synchronization, not this shared read.
+		private HashSet<Guid> ReadExistingIds(IReadOnlyCollection<Guid> jobIds)
+		{
+			FilterElement<Job> filter = new ORFilterElement<Job>(jobIds.Select(x => JobExposers.Id.Equal(x)).ToArray());
+			var query = new PartialQuery<Job>(filter.ToQuery()).Include(JobExposers.Id);
+
+			return new HashSet<Guid>(ReadPartial(query).Select(x => x.GetValue(JobExposers.Id)));
 		}
 
 		public Job SaveAsTentative(Job job)
