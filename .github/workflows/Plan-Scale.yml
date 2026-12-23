@@ -16,12 +16,12 @@ permissions:
 jobs:
   scale:
     runs-on: windows-latest
-    # Share the target lock with both regression jobs in Plan-CICD.yml.
+    # RC runs can overlap. Other targets share a lock with Plan CICD.
     concurrency:
       group: >-
-        ${{ inputs.target_env == 'MediaOps RT' &&
-            'mediaops-rt-regression' || format('mediaops-regression-{0}',
-              inputs.target_env) }}
+        ${{ inputs.target_env == 'MediaOps RC' && format('mediaops-rc-run-{0}', github.run_id) ||
+            inputs.target_env == 'MediaOps RT' && 'mediaops-rt-regression' ||
+            format('mediaops-regression-{0}', inputs.target_env) }}
       cancel-in-progress: false
       queue: max
     environment: ${{ inputs.target_env }}
