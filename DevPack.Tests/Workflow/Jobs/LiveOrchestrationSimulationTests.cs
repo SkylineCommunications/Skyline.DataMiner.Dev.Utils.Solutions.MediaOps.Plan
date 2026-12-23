@@ -5,9 +5,12 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 	using System.Linq;
 
 	using RT_MediaOps.Plan.Extensions;
+	using RT_MediaOps.Plan.Simulation;
 
 	using Skyline.DataMiner.Net;
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
+	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel.CustomMessages;
+	using Skyline.DataMiner.Net.ManagerStore;
 	using Skyline.DataMiner.Net.Messages;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Net.Profiles;
@@ -867,7 +870,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			var before = GetTriggeredEventIds(setup).ToArray();
 			SetInterruptedReservationTimeRange(setup, job.Id, now.AddMinutes(startMinutes), now.AddMinutes(stopMinutes));
 
-			var result = setup.Api.Jobs.SynchronizeStateWithResult(job.Id);
+			var result = setup.Api.Jobs.SynchronizeStateWithResult([job.Id]).Single();
 
 			Assert.AreEqual(JobState.Confirmed, result.PreviousState);
 			Assert.AreEqual(expectedState, result.Job.State);
@@ -907,9 +910,9 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(10), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(20)));
 			SetReservationStatus(setup, job.Id, ReservationStatus.Canceled);
 
-			var error = Assert.ThrowsException<MediaOpsException>(() => setup.Api.Jobs.SynchronizeState(job.Id));
+			var error = Assert.ThrowsException<JobStateSynchronizationException>(() => setup.Api.Jobs.SynchronizeState(job.Id));
 
-			Assert.IsTrue(error.TraceData.ErrorData.OfType<JobInvalidStateError>().Any());
+			Assert.IsTrue(error.Result.TraceDataPerItem[job.Id].ErrorData.OfType<JobInvalidStateError>().Any());
 			Assert.AreEqual(JobState.Confirmed, setup.Api.Jobs.Read(job.Id).State);
 			Assert.AreEqual(0, GetTriggeredEventIds(setup).Count, "Recovery must not execute orchestration.");
 		}
@@ -924,9 +927,9 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 				ReservationInstanceExposers.Properties.StringField("Job ID").Equal(Convert.ToString(job.Id))).Single();
 			setup.ResourceManagerHelper.RemoveReservationInstances(reservation);
 
-			var error = Assert.ThrowsException<MediaOpsException>(() => setup.Api.Jobs.SynchronizeState(job.Id));
+			var error = Assert.ThrowsException<JobStateSynchronizationException>(() => setup.Api.Jobs.SynchronizeState(job.Id));
 
-			Assert.IsTrue(error.TraceData.ErrorData.OfType<JobReservationNotFoundError>().Any());
+			Assert.IsTrue(error.Result.TraceDataPerItem[job.Id].ErrorData.OfType<JobReservationNotFoundError>().Any());
 			Assert.AreEqual(JobState.Confirmed, setup.Api.Jobs.Read(job.Id).State);
 			Assert.AreEqual(0, GetTriggeredEventIds(setup).Count);
 		}
@@ -960,9 +963,9 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			var storedBefore = setup.Api.Jobs.Read(job.Id);
 			var eventStatesBefore = GetConfirmedEventsOfHealthyConfiguration(setup, job).ToDictionary(x => x.Key, x => (x.Value.ID, x.Value.EventState, x.Value.EventTime));
 
-			var error = Assert.ThrowsException<MediaOpsException>(() => setup.Api.Jobs.SynchronizeState(job.Id));
+			var error = Assert.ThrowsException<JobStateSynchronizationException>(() => setup.Api.Jobs.SynchronizeState(job.Id));
 
-			Assert.IsTrue(error.TraceData.ErrorData.OfType<JobReservationNotFoundError>().Any(), "Expected a typed failure about the reservations of the job.");
+			Assert.IsTrue(error.Result.TraceDataPerItem[job.Id].ErrorData.OfType<JobReservationNotFoundError>().Any(), "Expected a typed failure about the reservations of the job.");
 			var storedAfter = setup.Api.Jobs.Read(job.Id);
 			Assert.AreEqual(JobState.Confirmed, storedAfter.State);
 			Assert.AreEqual(storedBefore.Name, storedAfter.Name);
@@ -989,22 +992,284 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			Assert.AreEqual(0, GetTriggeredEventIds(setup).Count, "Recovery must not execute orchestration.");
 		}
 
+		[DataRow(true)]
+		[DataRow(false)]
 		[TestMethod]
-		public void SynchronizeStateWithResult_StaleSnapshot_ReportsStateReadUnderLock()
+		public void SynchronizeState_JobsChangeWhileAnEarlierJobIsSynchronized_UsesTheStateReadUnderLock(bool withResult)
 		{
 			var setup = CreateSetup();
 			var now = DateTime.UtcNow.RoundToNextSecond();
-			var staleJob = Confirm(setup, CreateJob(setup, now.AddMinutes(10), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(20)));
-			SetInterruptedReservationTimeRange(setup, staleJob.Id, now.AddMinutes(-10), now.AddMinutes(10));
-			Assert.AreEqual(JobState.Running, setup.Api.Jobs.SynchronizeState(staleJob.Id).State);
+			var first = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Ongoing);
+			var confirmed = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Ongoing);
+			var draft = CreateJob(setup, now.AddMinutes(10), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(20));
+			var connection = new CountingConnection(setup.Dms.CreateConnection());
+			var api = connection.GetMediaOpsPlanApi();
+			var changed = false;
+			connection.FailNextMessageWhen = message =>
+			{
+				// Another client changes the other jobs after the shared read, while the first job is locked.
+				if (!changed && IsReadOfOnlyJob(message, first.Id, draft.Id))
+				{
+					changed = true;
+					setup.Api.Jobs.SynchronizeState(confirmed.Id);
+					Confirm(setup, draft);
+					SetReservationStatus(setup, draft.Id, ReservationStatus.Ongoing);
+				}
 
-			var success = DomJobHandler.TrySynchronizeState((MediaOpsPlanApi)setup.Api, staleJob, true, out var previousState, out var result);
+				return false;
+			};
+			Guid[] ids = [first.Id, confirmed.Id, draft.Id];
 
-			Assert.IsTrue(success);
-			Assert.AreEqual(JobState.Confirmed, staleJob.State);
-			Assert.AreEqual(JobState.Running, previousState);
-			Assert.AreEqual(JobState.Running, new Job((MediaOpsPlanApi)setup.Api, result.SuccessfulItems.Single()).State);
-			Assert.AreEqual(0, GetTriggeredEventIds(setup).Count);
+			if (withResult)
+			{
+				var results = api.Jobs.SynchronizeStateWithResult(ids);
+
+				CollectionAssert.AreEqual(new[] { JobState.Confirmed, JobState.Running, JobState.Confirmed }, results.Select(x => x.PreviousState).ToArray());
+				CollectionAssert.AreEqual(new[] { true, false, true }, results.Select(x => x.Changed).ToArray());
+			}
+			else
+			{
+				var jobs = api.Jobs.SynchronizeState(ids);
+
+				Assert.IsTrue(jobs.All(x => x.State == JobState.Running), "Expected every job to be read again under its own lock.");
+			}
+
+			Assert.IsTrue(changed);
+			Assert.IsTrue(ids.All(x => setup.Api.Jobs.Read(x).State == JobState.Running));
+			Assert.AreEqual(0, GetTriggeredEventIds(setup).Count, "Recovery must not execute orchestration.");
+		}
+
+		[TestMethod]
+		public void SynchronizeStateWithResult_MultipleJobs_ReturnsOneResultPerJobInInputOrder()
+		{
+			var setup = CreateSetup();
+			var completed = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Ended);
+			var unchanged = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Confirmed);
+			var running = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Ongoing);
+
+			var results = setup.Api.Jobs.SynchronizeStateWithResult([running.Id, completed.Id, running.Id, unchanged.Id]).ToList();
+
+			CollectionAssert.AreEqual(new[] { running.Id, completed.Id, unchanged.Id }, results.Select(x => x.Job.Id).ToArray());
+			CollectionAssert.AreEqual(new[] { JobState.Running, JobState.Completed, JobState.Confirmed }, results.Select(x => x.Job.State).ToArray());
+			CollectionAssert.AreEqual(new[] { true, true, false }, results.Select(x => x.Changed).ToArray());
+			Assert.IsTrue(results.All(x => x.PreviousState == JobState.Confirmed));
+			CollectionAssert.AreEqual(
+				new[] { JobState.Running, JobState.Completed, JobState.Confirmed },
+				results.Select(x => setup.Api.Jobs.Read(x.Job.Id).State).ToArray());
+			Assert.AreEqual(0, GetTriggeredEventIds(setup).Count, "Recovery must not execute orchestration.");
+		}
+
+		[TestMethod]
+		public void SynchronizeState_MultipleJobs_ReadsEachJobUnderItsLockAfterOneSharedQuery()
+		{
+			var setup = CreateSetup();
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var ids = Enumerable.Range(0, 3)
+				.Select(_ => CreateJob(setup, now.AddMinutes(10), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(20)).Id)
+				.ToList();
+			var connection = new CountingConnection(setup.Dms.CreateConnection());
+			var api = connection.GetMediaOpsPlanApi();
+			var readIds = new List<List<Guid>>();
+			connection.FailNextMessageWhen = message =>
+			{
+				var filter = GetDomReadFilter(message);
+				if (ids.Any(x => filter.Contains(x.ToString())))
+				{
+					readIds.Add(ids.Where(x => filter.Contains(x.ToString())).ToList());
+				}
+
+				return false;
+			};
+			connection.Reset();
+
+			var jobs = api.Jobs.SynchronizeState(ids);
+
+			CollectionAssert.AreEqual(ids, jobs.Select(x => x.Id).ToList());
+			Assert.AreEqual(4, connection.JobReads, "Expected one query for all jobs, and one read under the lock of each job.");
+			Assert.AreEqual(4, readIds.Count);
+			CollectionAssert.AreEqual(ids, readIds[0], "Expected the first query to be shared by all jobs.");
+			CollectionAssert.AreEqual(ids, readIds.Skip(1).Select(x => x.Single()).ToList());
+		}
+
+		[TestMethod]
+		public void SynchronizeState_SharedReadFails_ThrowsTheReadFailureWithoutSynchronizingAnyJob()
+		{
+			var setup = CreateSetup();
+			var first = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Ongoing);
+			var second = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Ended);
+			var connection = new CountingConnection(setup.Dms.CreateConnection());
+			var api = connection.GetMediaOpsPlanApi();
+			connection.FailNextMessageWhen = message =>
+				GetDomReadFilter(message).Contains(first.Id.ToString()) && GetDomReadFilter(message).Contains(second.Id.ToString());
+
+			Assert.ThrowsException<TimeoutException>(() => api.Jobs.SynchronizeState([first.Id, second.Id]));
+
+			Assert.IsTrue(connection.FailureTriggered);
+			Assert.AreEqual(JobState.Confirmed, setup.Api.Jobs.Read(first.Id).State);
+			Assert.AreEqual(JobState.Confirmed, setup.Api.Jobs.Read(second.Id).State);
+		}
+
+		[TestMethod]
+		public void SynchronizeState_StoredJobCannotBeParsed_SynchronizesTheOtherJobs()
+		{
+			var setup = CreateSetup();
+			var first = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Ongoing);
+			var malformed = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Ongoing);
+			var last = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Ended);
+
+			// Written straight to DOM: the API doesn't store a job without a start time.
+			var domHelper = ((MediaOpsPlanApi)setup.Api).DomHelpers.SlcWorkflowHelper;
+			var instance = domHelper.DomHelper.DomInstances.Read(DomInstanceExposers.Id.Equal(malformed.Id)).Single();
+			var jobInfo = new JobInfoSection(instance.Sections.Single(x => SlcWorkflowIds.Sections.JobInfo.Id.Equals(x.SectionDefinitionID)));
+			jobInfo.JobStart = null;
+			domHelper.DomHelper.DomInstances.Update(instance);
+			Assert.IsNull(domHelper.GetJobs([malformed.Id]).Single().JobInfo.JobStart, "Expected the stored job to have no start time.");
+
+			var exception = Assert.ThrowsException<JobStateSynchronizationException>(() => setup.Api.Jobs.SynchronizeState([first.Id, malformed.Id, last.Id]));
+
+			CollectionAssert.AreEqual(new[] { malformed.Id }, exception.Result.UnsuccessfulIds.ToArray());
+			Assert.AreEqual(1, exception.Result.TraceDataPerItem[malformed.Id].ErrorData.Count);
+			CollectionAssert.AreEqual(new[] { first.Id, last.Id }, exception.SuccessfulResults.Select(x => x.Job.Id).ToArray());
+			Assert.AreEqual(JobState.Running, setup.Api.Jobs.Read(first.Id).State);
+			Assert.AreEqual(JobState.Completed, setup.Api.Jobs.Read(last.Id).State);
+		}
+
+		[DataRow(true)]
+		[DataRow(false)]
+		[TestMethod]
+		public void SynchronizeState_SomeJobsFail_ReportsFailuresPerJobAndSynchronizesTheOthers(bool withResult)
+		{
+			var setup = CreateSetup();
+			var first = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Ongoing);
+			var canceled = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Canceled);
+			var unexpected = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Ongoing);
+			var last = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Ended);
+			var unknownId = Guid.NewGuid();
+			var connection = new CountingConnection(setup.Dms.CreateConnection());
+			var api = connection.GetMediaOpsPlanApi();
+			connection.FailNextMessageWhen = message => IsReadOfOnlyJob(message, unexpected.Id, first.Id);
+			Guid[] ids = [unknownId, first.Id, canceled.Id, unexpected.Id, last.Id];
+
+			var exception = Assert.ThrowsException<JobStateSynchronizationException>(() =>
+			{
+				if (withResult)
+				{
+					api.Jobs.SynchronizeStateWithResult(ids);
+				}
+				else
+				{
+					api.Jobs.SynchronizeState(ids);
+				}
+			});
+
+			Assert.IsTrue(connection.FailureTriggered);
+			CollectionAssert.AreEqual(new[] { first.Id, last.Id }, exception.SuccessfulResults.Select(x => x.Job.Id).ToArray());
+			CollectionAssert.AreEqual(new[] { JobState.Running, JobState.Completed }, exception.SuccessfulResults.Select(x => x.Job.State).ToArray());
+			Assert.IsTrue(exception.SuccessfulResults.All(x => x.PreviousState == JobState.Confirmed && x.Changed));
+			CollectionAssert.AreEqual(new[] { first.Id, last.Id }, exception.Result.SuccessfulIds.ToArray());
+			CollectionAssert.AreEquivalent(new[] { unknownId, canceled.Id, unexpected.Id }, exception.Result.UnsuccessfulIds.ToArray());
+			Assert.IsInstanceOfType(exception.Result.TraceDataPerItem[unknownId].ErrorData.Single(), typeof(JobNotFoundError));
+			Assert.IsInstanceOfType(exception.Result.TraceDataPerItem[canceled.Id].ErrorData.Single(), typeof(JobInvalidStateError));
+			StringAssert.Contains(exception.Result.TraceDataPerItem[unexpected.Id].ErrorData.Single().ErrorMessage, nameof(TimeoutException));
+			Assert.AreEqual(JobState.Running, setup.Api.Jobs.Read(first.Id).State);
+			Assert.AreEqual(JobState.Confirmed, setup.Api.Jobs.Read(canceled.Id).State);
+			Assert.AreEqual(JobState.Confirmed, setup.Api.Jobs.Read(unexpected.Id).State);
+			Assert.AreEqual(JobState.Completed, setup.Api.Jobs.Read(last.Id).State);
+		}
+
+		[TestMethod]
+		public void SynchronizeState_InvalidInput_Throws()
+		{
+			var setup = CreateSetup();
+			var job = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Ended);
+
+			Assert.ThrowsException<ArgumentNullException>(() => setup.Api.Jobs.SynchronizeState(null!));
+			Assert.ThrowsException<ArgumentNullException>(() => setup.Api.Jobs.SynchronizeStateWithResult(null!));
+			Assert.ThrowsException<ArgumentException>(() => setup.Api.Jobs.SynchronizeState([job.Id, Guid.Empty]));
+			Assert.ThrowsException<ArgumentException>(() => setup.Api.Jobs.SynchronizeStateWithResult([job.Id, Guid.Empty]));
+			Assert.ThrowsException<ArgumentException>(() => setup.Api.Jobs.SynchronizeState(Guid.Empty));
+			Assert.ThrowsException<ArgumentException>(() => setup.Api.Jobs.SynchronizeStateWithResult(Guid.Empty));
+			Assert.AreEqual(JobState.Confirmed, setup.Api.Jobs.Read(job.Id).State, "Expected invalid input not to synchronize any job.");
+		}
+
+		[TestMethod]
+		public void SynchronizeState_NoJobs_ReturnsEmptyResult()
+		{
+			var setup = CreateSetup();
+
+			Assert.AreEqual(0, setup.Api.Jobs.SynchronizeState([]).Count);
+			Assert.AreEqual(0, setup.Api.Jobs.SynchronizeStateWithResult([]).Count);
+		}
+
+		[TestMethod]
+		public void SynchronizeState_SingleUnknownJob_ThrowsBulkExceptionFromEveryOverload()
+		{
+			var jobs = CreateSetup().Api.Jobs;
+			var unknownId = Guid.NewGuid();
+			Action[] calls =
+			[
+				() => jobs.SynchronizeState(unknownId),
+				() => jobs.SynchronizeState([unknownId]),
+				() => jobs.SynchronizeStateWithResult(unknownId),
+				() => jobs.SynchronizeStateWithResult([unknownId]),
+			];
+
+			foreach (var call in calls)
+			{
+				var exception = Assert.ThrowsException<JobStateSynchronizationException>(call);
+
+				Assert.AreEqual(0, exception.SuccessfulResults.Count);
+				CollectionAssert.AreEqual(new[] { unknownId }, exception.Result.UnsuccessfulIds.ToArray());
+				Assert.IsInstanceOfType(exception.Result.TraceDataPerItem[unknownId].ErrorData.Single(), typeof(JobNotFoundError));
+			}
+		}
+
+#pragma warning disable CS0436 // The stand-in for ScriptAbortException is used on purpose.
+		// The script can be aborted at any call to the system: before the transition, during it, or while the start actions
+		// failure is removed afterwards.
+		[DataRow(nameof(ManagerStoreStartPagingRequest<DomInstance>), JobState.Confirmed)]
+		[DataRow(nameof(DomInstanceStatusTransitionRequestMessage), JobState.Confirmed)]
+		[DataRow(nameof(ManagerStoreBulkCreateOrUpdateRequest<DomInstance>), JobState.Running)]
+		[TestMethod]
+		public void SynchronizeState_ScriptAborted_StopsWithoutReportingAJobFailure(string abortedMessage, JobState expectedState)
+		{
+			var setup = CreateSetup();
+			var aborted = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Confirmed);
+			setup.Api.Jobs.ReportStartActionsFailure(aborted.Id, [new StartActionsFailure("UnexpectedException")]);
+			SetReservationStatus(setup, aborted.Id, ReservationStatus.Ongoing);
+			var next = CreateConfirmedJobWithReservationStatus(setup, ReservationStatus.Ongoing);
+			var connection = new CountingConnection(setup.Dms.CreateConnection());
+			var api = connection.GetMediaOpsPlanApi();
+			connection.FailureException = new Skyline.DataMiner.Automation.ScriptAbortException();
+			connection.FailNextMessageWhen = message => abortedMessage == nameof(ManagerStoreStartPagingRequest<DomInstance>)
+				? IsReadOfOnlyJob(message, aborted.Id, next.Id)
+				: message.GetType().Name.Split('`')[0] == abortedMessage;
+
+			Assert.ThrowsException<Skyline.DataMiner.Automation.ScriptAbortException>(() => api.Jobs.SynchronizeState([aborted.Id, next.Id]));
+
+			Assert.AreEqual(expectedState, setup.Api.Jobs.Read(aborted.Id).State);
+			Assert.AreEqual(JobState.Confirmed, setup.Api.Jobs.Read(next.Id).State, "Expected the remaining jobs not to be handled once the script is aborted.");
+		}
+#pragma warning restore CS0436
+
+		private static Job CreateConfirmedJobWithReservationStatus(TestSetup setup, ReservationStatus status)
+		{
+			var now = DateTime.UtcNow.RoundToNextSecond();
+			var job = Confirm(setup, CreateJob(setup, now.AddMinutes(10), now.AddMinutes(10), now.AddMinutes(20), now.AddMinutes(20)));
+			SetReservationStatus(setup, job.Id, status);
+			return job;
+		}
+
+		// Matches the read of a job under its own lock, and not the shared read that also contains the other job.
+		private static bool IsReadOfOnlyJob(DMSMessage message, Guid jobId, Guid otherJobId)
+		{
+			var filter = GetDomReadFilter(message);
+			return filter.Contains(jobId.ToString()) && !filter.Contains(otherJobId.ToString());
+		}
+
+		private static string GetDomReadFilter(DMSMessage message)
+		{
+			return (message as ManagerStoreStartPagingRequest<DomInstance>)?.Filter?.Filter?.ToString() ?? String.Empty;
 		}
 
 		[TestMethod]

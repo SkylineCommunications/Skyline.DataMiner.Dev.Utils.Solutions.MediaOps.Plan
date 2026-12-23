@@ -30,6 +30,9 @@
 		private readonly HashSet<Guid> jobIdsWithCoreChanges = new HashSet<Guid>();
 		private JobState synchronizationPreviousState;
 
+		// Set for a state synchronization, which must let the exceptions that end the calling script through.
+		private bool rethrowScriptTermination;
+
 		// The jobs this call moved to Running because their reservation was Ongoing, with their Running instance.
 		private readonly Dictionary<Guid, DomJob> domJobsMovedToRunningById = new Dictionary<Guid, DomJob>();
 
@@ -155,25 +158,19 @@
 			return !result.HasFailures;
 		}
 
-		internal static bool TrySynchronizeState(MediaOpsPlanApi planApi, Job job, bool requireLock, out JobState previousState, out DomInstanceBulkOperationResult<DomJob> result)
+		internal static bool TrySynchronizeState(MediaOpsPlanApi planApi, Guid jobId, out JobState previousState, out DomInstanceBulkOperationResult<DomJob> result)
 		{
-			var handler = new DomJobHandler(planApi);
-			handler.SynchronizeState(job, requireLock);
+			var handler = new DomJobHandler(planApi) { rethrowScriptTermination = true };
+			handler.SynchronizeState(jobId);
 			previousState = handler.synchronizationPreviousState;
 			result = new DomInstanceBulkOperationResult<DomJob>(handler.SuccessfulItems, handler.UnsuccessfulItems, handler.TraceDataPerItem);
 			return !result.HasFailures;
 		}
 
-		private void SynchronizeState(Job job, bool requireLock)
+		private void SynchronizeState(Guid jobId)
 		{
-			if (!requireLock && job.State != JobState.Confirmed && job.State != JobState.Running)
-			{
-				synchronizationPreviousState = job.State;
-				ReportSuccess(job.OriginalInstance);
-				return;
-			}
-
-			var lockResult = planApi.LockManager.LockAndExecute([job], SynchronizeStateLocked);
+			// The job is only needed for its lock, so it isn't read here; the stored job is read under the lock.
+			var lockResult = planApi.LockManager.LockAndExecute([new Job(jobId)], SynchronizeStateLocked);
 			ReportError(lockResult);
 		}
 
@@ -485,7 +482,7 @@
 
 				planApi.Logger.Warning(this, $"Failed to remove the start actions failure error from job {domJob.ID.Id}.");
 			}
-			catch (Exception ex)
+			catch (Exception ex) when (!rethrowScriptTermination || !ex.IsScriptTermination())
 			{
 				planApi.Logger.Warning(this, $"Failed to remove the start actions failure error from job {domJob.ID.Id}: {ex}");
 			}
@@ -1489,7 +1486,7 @@
 				exception = null;
 				return true;
 			}
-			catch (Exception ex)
+			catch (Exception ex) when (!rethrowScriptTermination || !ex.IsScriptTermination())
 			{
 				exception = ex;
 			}

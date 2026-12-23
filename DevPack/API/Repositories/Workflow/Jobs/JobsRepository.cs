@@ -7,9 +7,11 @@
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.Apps.ManagerStore.Select;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
+	using Skyline.DataMiner.SDM;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API.Querying;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.ActivityHelper;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
+	using Skyline.DataMiner.Solutions.MediaOps.Plan.Extensions;
 
 	using SLDataGateway.API.Querying;
 	using SLDataGateway.API.Types.Querying;
@@ -32,38 +34,78 @@
 			return new JobValidator(PlanApi).Validate(jobs);
 		}
 
-		public Job SynchronizeState(Guid jobId)
+		public IReadOnlyCollection<Job> SynchronizeState(IEnumerable<Guid> jobIds)
 		{
-			return SynchronizeStateCore(jobId, false).Job;
+			return SynchronizeStateWithResult(jobIds).Select(x => x.Job).ToList();
 		}
 
-		public JobStateSynchronizationResult SynchronizeStateWithResult(Guid jobId)
+		public IReadOnlyCollection<JobStateSynchronizationResult> SynchronizeStateWithResult(IEnumerable<Guid> jobIds)
 		{
-			return SynchronizeStateCore(jobId, true);
-		}
-
-		private JobStateSynchronizationResult SynchronizeStateCore(Guid jobId, bool requireLock)
-		{
-			if (jobId == Guid.Empty)
+			if (jobIds == null)
 			{
-				throw new ArgumentException("The job ID cannot be empty.", nameof(jobId));
+				throw new ArgumentNullException(nameof(jobIds));
 			}
 
-			var job = Read(jobId);
-			if (job == null)
+			var ids = jobIds.Distinct().ToList();
+			if (ids.Contains(Guid.Empty))
 			{
-				throw new MediaOpsException(new MediaOpsTraceData
+				throw new ArgumentException("The job IDs cannot contain an empty ID.", nameof(jobIds));
+			}
+
+			if (ids.Count == 0)
+			{
+				return [];
+			}
+
+			var existingIds = ReadExistingIds(ids);
+			var results = new List<JobStateSynchronizationResult>(ids.Count);
+			var failures = new Dictionary<Guid, MediaOpsTraceData>();
+
+			// Every job is synchronized on its own and under its own lock, so a job that fails or can't be locked does not
+			// affect the others.
+			foreach (var id in ids)
+			{
+				if (!existingIds.Contains(id))
 				{
-					ErrorData = [new JobNotFoundError { Id = jobId, ErrorMessage = $"Job with ID '{jobId}' no longer exists." }],
-				});
+					failures[id] = CreateTraceData(new JobNotFoundError { Id = id, ErrorMessage = $"Job with ID '{id}' no longer exists." });
+					continue;
+				}
+
+				try
+				{
+					if (DomJobHandler.TrySynchronizeState(PlanApi, id, out var previousState, out var result))
+					{
+						results.Add(new JobStateSynchronizationResult(previousState, new Job(PlanApi, result.SuccessfulItems.Single())));
+					}
+					else
+					{
+						failures[id] = result.TraceDataPerItem[id];
+					}
+				}
+				catch (Exception ex) when (!ex.IsScriptTermination())
+				{
+					PlanApi.Logger.Error(this, "Failed to synchronize the state of job {0}: {1}", [id, ex]);
+					failures[id] = CreateTraceData(new MediaOpsErrorData { ErrorMessage = ex.ToString() });
+				}
 			}
 
-			if (!DomJobHandler.TrySynchronizeState(PlanApi, job, requireLock, out var previousState, out var result))
+			if (failures.Count > 0)
 			{
-				result.ThrowSingleException(jobId);
+				throw new JobStateSynchronizationException(results, failures);
 			}
 
-			return new JobStateSynchronizationResult(previousState, new Job(PlanApi, result.SuccessfulItems.Single()));
+			return results;
+
+			static MediaOpsTraceData CreateTraceData(MediaOpsErrorData error) => new MediaOpsTraceData { ErrorData = [error] };
+		}
+
+		// Only selects the IDs: a stored job that can't be parsed must only fail its own synchronization, not this shared read.
+		private HashSet<Guid> ReadExistingIds(IReadOnlyCollection<Guid> jobIds)
+		{
+			FilterElement<Job> filter = new ORFilterElement<Job>(jobIds.Select(x => JobExposers.Id.Equal(x)).ToArray());
+			var query = new PartialQuery<Job>(filter.ToQuery()).Include(JobExposers.Id);
+
+			return new HashSet<Guid>(ReadPartial(query).Select(x => x.GetValue(JobExposers.Id)));
 		}
 
 		public Job SaveAsTentative(Job job)

@@ -118,6 +118,11 @@
 
 		internal Func<DMSMessage, bool> FailNextMessageWhen { get; set; }
 
+		/// <summary>
+		/// Gets or sets the exception that <see cref="FailNextMessageWhen"/> throws instead of a <see cref="TimeoutException"/>.
+		/// </summary>
+		internal Exception? FailureException { get; set; }
+
 		internal bool FailureTriggered { get; private set; }
 
 		/// <summary>
@@ -160,7 +165,7 @@
 			{
 				FailNextMessageWhen = null;
 				FailureTriggered = true;
-				throw new TimeoutException("Simulated failure of a selected message.");
+				throw FailureException ?? new TimeoutException("Simulated failure of a selected message.");
 			}
 
 
