@@ -431,7 +431,9 @@ api.Jobs.SetOrchestrationState(jobId, new OrchestrationUpdateDetails
 
 ### Start actions failures
 
-Every job reservation sets its `OnStartActionsFailureEvent` to the `MediaOps_SRM_Scheduling Actions` script, the script that also runs the reservation's start and stop events. When the Resource Manager cannot start the reservation (for example because the element of a resource is not active), it doesn't run the reservation's start event, so the job is not transitioned to running. Instead it runs that script through its `OnSrmStartActionsFailure` entry point, which reports the failure with `api.Jobs.ReportStartActionsFailure(jobId, failures)`:
+Every job reservation configures `OnStartActionsFailureEvent` to run `MediaOps_SRM_Scheduling Actions`, the same script used for the start and stop events. The failure event supplies the reservation's GUID as `Reservation ID` (parameter 2) and `FAIL` as `Action` (parameter 3). SLAutomation requires both inputs to launch the script; SRM supplies the failure details separately to the typed `OnSrmStartActionsFailure` entry point.
+
+When the Resource Manager cannot start the reservation (for example because the element of a resource is not active), it runs the failure callback instead of the reservation's start event, so the job does not transition to running. The callback reports the failure with `api.Jobs.ReportStartActionsFailure(jobId, failures)`:
 
 ```csharp
 api.Jobs.ReportStartActionsFailure(jobId, new[]
@@ -444,7 +446,7 @@ api.Jobs.ReportStartActionsFailure(jobId, new[]
 - A job update keeps `J107`. `SyncToJob` keeps it while one of the job's resources is still unavailable (`J000`–`J104`, `J106`) and removes it once they are all available again. The transition of the job to running removes it as well. The node flags it raised follow the same lifetime.
 - `J107` only applies to a job that hasn't started yet. A report for a job that is no longer Confirmed (SRM runs the script asynchronously, so the job can have been started or canceled meanwhile) is ignored and logged, and the validation drops `J107` from a job that is running, completed or canceled.
 - While `J107` is kept, every flagged resource node keeps its flag, also a node that was flagged for another reason that has resolved meanwhile; those flags clear together with `J107`.
-- Reservations saved by an older version get the event on their next save that changes the reservation, or when they are confirmed.
+- A missing or outdated failure event is repaired the next time DevPack synchronizes the reservation, confirms it, or starts it manually.
 
 ## Eligible Resources
 
