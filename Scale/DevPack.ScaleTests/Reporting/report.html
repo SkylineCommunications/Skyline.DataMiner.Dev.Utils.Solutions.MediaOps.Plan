@@ -3,10 +3,14 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>MediaOps Plan API Scale Tests</title>
+    <title>MediaOps Performance Metrics</title>
     <style>
         body { margin: 2rem auto; padding: 0 1rem; max-width: 74rem; color: #203247; font: 15px/1.5 system-ui, sans-serif; }
-        h1 { margin-bottom: 0; }
+        header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .8rem 1.5rem; }
+        h1 { margin: 0; font-size: 1.85rem; }
+        #run { margin: .4rem 0; }
+        #open { padding: .45rem .7rem; border: 2px solid #2064ac; border-radius: .35rem; color: white; background: #2064ac; font: inherit; font-weight: 600; cursor: pointer; }
+        #open:hover { background: #174e88; }
         p { margin-top: .3rem; color: #475970; }
         h2 { margin: 1.4rem 0 .6rem; font-size: 1.15rem; font-weight: 650; }
         h3 { font-size: 1rem; margin-bottom: .4rem; }
@@ -20,7 +24,7 @@
         th button { width: 100%; padding: .4rem .65rem; border: 0; background: transparent; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
         th button:hover, th[aria-sort] { background: #d7e9f8; color: #075994; }
         button:focus-visible, select:focus-visible { outline: 2px solid #075994; outline-offset: -2px; }
-        select:focus-visible { outline-offset: 2px; }
+        #open:focus-visible, select:focus-visible { outline-offset: 2px; }
         th button::after { content: '↕'; margin-left: .35em; color: #60778d; }
         th[aria-sort="ascending"] button::after { content: '↑'; color: inherit; }
         th[aria-sort="descending"] button::after { content: '↓'; color: inherit; }
@@ -38,6 +42,10 @@
         dialog h2 { margin-top: 0; }
         dialog form { float: right; margin-left: 1rem; }
         dialog form button { padding: .35rem .8rem; border: 1px solid #b5cadc; border-radius: .3rem; background: #e9f1f9; color: #075994; font: inherit; cursor: pointer; }
+        @media (max-width: 32rem) {
+            body { margin: 1rem auto; }
+            h1 { font-size: 1.5rem; }
+        }
         @media (max-width: 30rem) {
             dialog { box-sizing: border-box; width: calc(100% - 1rem); padding: .75rem; }
             #sample-processes { font-size: .8125rem; }
@@ -61,9 +69,14 @@
     </style>
 </head>
 <body>
-    <h1>MediaOps Plan API Scale Tests</h1>
-    <p id="run" role="status">Extract latest.zip and open its report.html, or choose the extracted metrics JSON file below.</p>
-    <input id="file" type="file" accept=".json,application/json" aria-label="Open metrics JSON" hidden>
+    <header>
+        <div>
+            <h1>MediaOps Performance Metrics</h1>
+            <p id="run" role="status">Extract the metrics JSON file from latest.zip, then select it here.</p>
+        </div>
+        <button id="open" type="button" hidden>Load metrics file</button>
+        <input id="file" type="file" accept=".json,application/json" hidden>
+    </header>
     <main hidden>
         <h2>Workload</h2>
         <div class="scroll"><table id="levels"></table></div>
@@ -106,6 +119,7 @@
     </dialog>
     <script id="data" type="application/json"><!--RUN--></script>
     <script>
+        const openButton = document.getElementById('open');
         const file = document.getElementById('file');
         const runInfo = document.getElementById('run');
         const dialog = document.getElementById('call-details');
@@ -361,7 +375,7 @@
 
             const source = run.environment && run.commitSha ? `${run.environment} · ${run.commitSha.slice(0, 8)} · ` : '';
             runInfo.textContent = `${source}${run.machineName} · ${run.startedUtc} · ${run.roundsPerLevel} rounds per load`;
-            file.hidden = true;
+            openButton.hidden = true;
             document.querySelector('main').hidden = false;
         }
 
@@ -382,7 +396,8 @@
         if (embedded.startsWith('{')) {
             render(JSON.parse(embedded));
         } else {
-            file.hidden = false;
+            openButton.hidden = false;
+            openButton.addEventListener('click', () => file.click());
             file.addEventListener('change', openFile);
         }
     </script>
