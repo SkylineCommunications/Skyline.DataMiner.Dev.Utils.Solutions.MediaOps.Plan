@@ -526,8 +526,7 @@
 
 				var reservation = moveReservation(mapping.Reservation);
 
-				// A manual start makes SRM run the start actions right away, so a reservation that was saved before the
-				// start actions failure event existed gets it here as well.
+				// A manual start makes SRM run the start actions right away, so ensure the failure event is up to date before saving.
 				SyncStartActionsFailureEvent(reservation);
 
 				toUpdate.Add(reservation);
@@ -795,8 +794,7 @@
 
 				if (mapping.Reservation.Status == reservationStatus || statusesToKeep.Contains(mapping.Reservation.Status))
 				{
-					// A reservation that is already Confirmed (for example by an earlier confirm whose job transition failed)
-					// still gets the start actions failure event when it was saved before that event existed.
+					// Refresh the failure event even if an earlier confirm already updated the reservation status.
 					if (reservationStatus == Skyline.DataMiner.Net.Messages.ReservationStatus.Confirmed
 						&& mapping.Reservation.Status == Skyline.DataMiner.Net.Messages.ReservationStatus.Confirmed
 						&& SyncStartActionsFailureEvent(mapping.Reservation))
@@ -812,8 +810,7 @@
 
 				mapping.Reservation.Status = reservationStatus;
 
-				// A reservation that was saved before the start actions failure event existed only gets it on a save that
-				// changes the reservation, so it is also added when the reservation is confirmed, right before it starts.
+				// Make sure the failure event is current before the confirmed reservation starts.
 				if (reservationStatus == Skyline.DataMiner.Net.Messages.ReservationStatus.Confirmed)
 				{
 					SyncStartActionsFailureEvent(mapping.Reservation);
@@ -934,9 +931,8 @@
 
 		private static bool SyncStartActionsFailureEvent(CoreReservation reservation)
 		{
-			// Script:<name>|<dummies>|<parameters>|<memory>|<info>|<options>; the entry point gets its input from SRM, so
-			// only the options are set.
-			var expectedScript = $"Script:{ReservationActionsScriptName}|||||{ReservationActionsScriptOptions}";
+			// SLAutomation requires the declared script parameters even though SRM supplies a separate callback payload.
+			var expectedScript = ComposeReservationActionScriptConfig(reservation.ID, "FAIL");
 			var current = reservation.OnStartActionsFailureEvent;
 
 			if (current != null
