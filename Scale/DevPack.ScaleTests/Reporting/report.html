@@ -82,6 +82,15 @@
         <div class="scroll"><table id="levels"></table></div>
         <h2>Full booking</h2>
         <p>From resource selection through confirmation and readback. Excludes the batch read and job deletion.</p>
+        <label for="statistic">Statistic for both charts</label>
+        <select id="statistic" aria-controls="booking-chart measured-chart">
+            <option value="min">Min</option>
+            <option value="average">Average</option>
+            <option value="median">Median</option>
+            <option value="p95" selected>P95</option>
+            <option value="max">Max</option>
+            <option value="failurePercent">Failure rate</option>
+        </select>
         <figure id="booking-chart"></figure>
         <div class="scroll"><table id="booking" aria-label="Full booking statistics"></table></div>
         <h2>Measured calls</h2>
@@ -122,6 +131,7 @@
         const openButton = document.getElementById('open');
         const file = document.getElementById('file');
         const runInfo = document.getElementById('run');
+        const statistic = document.getElementById('statistic');
         const dialog = document.getElementById('call-details');
         const mib = 1024 * 1024;
         const textOrder = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
@@ -208,17 +218,20 @@
             }
         }
 
-        function latencyChart(id, groups, levels) {
+        function barChart(id, groups, levels) {
+            const metric = statistic.value;
+            const percent = metric === 'failurePercent';
+            const title = percent ? 'Failure rate (%)' : `${statistic.selectedOptions[0].text} latency`;
             const chart = document.getElementById(id + '-chart');
             const caption = document.createElement('figcaption');
-            caption.textContent = 'P95 latency. Each operation has its own scale, from zero to its highest p95 across loads.';
+            caption.textContent = `${title}. Each operation has its own scale, from zero to its highest value across loads.`;
             chart.replaceChildren(caption);
 
             const operations = new Set(groups.map(group => group.operation));
 
             for (const operation of operations) {
                 const summaries = groups.filter(s => s.operation === operation);
-                const maximum = Math.max(0, ...summaries.map(s => s.p95 ?? 0));
+                const maximum = Math.max(0, ...summaries.map(s => s[metric] ?? 0));
                 const group = document.createElement('div');
                 group.className = 'operation';
                 const label = document.createElement('strong');
@@ -226,16 +239,16 @@
                 const bars = document.createElement('div');
 
                 for (const level of levels) {
-                    const p95 = summaries.find(s => s.level === level.name)?.p95;
+                    const amount = summaries.find(s => s.level === level.name)?.[metric];
                     const bar = document.createElement('div');
                     bar.className = 'bar';
                     bar.dataset.load = level.name;
                     const fill = document.createElement('span');
                     fill.className = 'fill';
-                    fill.style.width = maximum ? `${100 * (p95 ?? 0) / maximum}%` : '0%';
+                    fill.style.width = maximum ? `${100 * (amount ?? 0) / maximum}%` : '0%';
 
                     const value = document.createElement('span');
-                    value.textContent = callDuration(p95);
+                    value.textContent = percent && amount != null ? `${amount.toFixed(2)}%` : callDuration(amount);
                     bar.append(level.name, fill, value);
                     bars.append(bar);
                 }
@@ -363,11 +376,15 @@
                 });
 
             const bookings = run.summaries.filter(s => s.operation === 'Booking.Confirmed');
-            latencyChart('booking', bookings, run.levels);
-            timings(run, 'booking', bookings);
-
             const api = run.summaries.filter(s => s.operation !== 'Booking.Confirmed');
-            latencyChart('measured', api, run.levels);
+            const updateCharts = () => {
+                barChart('booking', bookings, run.levels);
+                barChart('measured', api, run.levels);
+            };
+            statistic.onchange = updateCharts;
+            updateCharts();
+
+            timings(run, 'booking', bookings);
             loadSelector('measured', run.levels, level => timings(run, 'measured', api.filter(s => s.level === level)));
 
             stageDurations(run);
