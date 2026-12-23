@@ -11,6 +11,7 @@
 	using Skyline.DataMiner.Net.Apps.DataMinerObjectModel;
 	using Skyline.DataMiner.Net.ManagerStore;
 	using Skyline.DataMiner.Net.Messages;
+	using Skyline.DataMiner.Net.Messages.ResourceManager;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Net.ResourceManager.Objects;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
@@ -29,7 +30,7 @@
 	public sealed class StartActionsFailureSimulationTests
 	{
 		private const string ProtocolName = "Start Failure Protocol";
-		private const string ExpectedScript = "Script:MediaOps_SRM_Scheduling Actions|||||NoConfirmation,NoSetCheck,Asynchronous";
+		private const string LegacyFailureScript = "Script:MediaOps_SRM_Scheduling Actions|||||NoConfirmation,NoSetCheck,Asynchronous";
 
 		[TestMethod]
 		public void SaveAsTentative_Reservation_HasStartActionsFailureEvent()
@@ -37,11 +38,7 @@
 			var setup = new TestSetup();
 			var job = setup.Api.Jobs.SaveAsTentative(setup.CreateJob(setup.CreateElementResource("Encoder")));
 
-			var failureEvent = setup.GetReservation(job.Id).OnStartActionsFailureEvent;
-
-			Assert.IsNotNull(failureEvent, "Expected the reservation to have a start actions failure event.");
-			Assert.AreEqual("OnStartActionsFailureEvent", failureEvent.Name);
-			Assert.AreEqual(ExpectedScript, failureEvent.Script);
+			AssertFailureEvent(setup.GetReservation(job.Id));
 		}
 
 		[TestMethod]
@@ -58,7 +55,7 @@
 
 			setup.Api.Jobs.Confirm(job);
 
-			Assert.AreEqual(ExpectedScript, setup.GetReservation(job.Id).OnStartActionsFailureEvent?.Script);
+			AssertFailureEvent(setup.GetReservation(job.Id));
 		}
 
 		[TestMethod]
@@ -75,18 +72,21 @@
 
 			var reservation = setup.GetReservation(job.Id);
 			Assert.AreEqual(job.PreRollStart.UtcDateTime, reservation.Start, "Expected the reservation to be moved.");
-			Assert.AreEqual(ExpectedScript, reservation.OnStartActionsFailureEvent?.Script);
+			AssertFailureEvent(reservation);
 		}
 
 		[TestMethod]
-		public void Start_ReservationMovedToNow_KeepsStartActionsFailureEvent()
+		public void Start_ReservationWithLegacyEvent_RefreshesScriptArguments()
 		{
 			var setup = new TestSetup();
 			var job = setup.Api.Jobs.Confirm(setup.Api.Jobs.SaveAsTentative(setup.CreateJob(setup.CreateElementResource("Encoder"))));
+			var reservation = setup.GetReservation(job.Id);
+			reservation.OnStartActionsFailureEvent = new ReservationEvent("OnStartActionsFailureEvent", LegacyFailureScript);
+			setup.ResourceManagerHelper.AddOrUpdateReservationInstances(reservation);
 
 			setup.Api.Jobs.Start(job);
 
-			Assert.AreEqual(ExpectedScript, setup.GetReservation(job.Id).OnStartActionsFailureEvent?.Script);
+			AssertFailureEvent(setup.GetReservation(job.Id));
 		}
 
 		[TestMethod]
@@ -213,7 +213,9 @@
 		}
 
 		[TestMethod]
-		public void Confirm_ReservationAlreadyConfirmedWithoutEvent_AddsEvent()
+		[DataRow(false)]
+		[DataRow(true)]
+		public void Confirm_ReservationAlreadyConfirmedWithMissingOrLegacyEvent_RepairsEvent(bool hasLegacyEvent)
 		{
 			var setup = new TestSetup();
 			var job = setup.Api.Jobs.SaveAsTentative(setup.CreateJob(setup.CreateElementResource("Encoder")));
@@ -221,12 +223,30 @@
 			// Mirrors an earlier confirm that confirmed the reservation (saved by an older version) but not the job.
 			var reservation = setup.GetReservation(job.Id);
 			reservation.Status = ReservationStatus.Confirmed;
-			reservation.OnStartActionsFailureEvent = null;
+			reservation.OnStartActionsFailureEvent = hasLegacyEvent ? new ReservationEvent("OnStartActionsFailureEvent", LegacyFailureScript) : null;
 			setup.ResourceManagerHelper.AddOrUpdateReservationInstances(reservation);
 
 			setup.Api.Jobs.Confirm(job);
 
-			Assert.AreEqual(ExpectedScript, setup.GetReservation(job.Id).OnStartActionsFailureEvent?.Script);
+			AssertFailureEvent(setup.GetReservation(job.Id));
+		}
+
+		[TestMethod]
+		public void Confirm_ReservationAlreadyConfirmedWithCurrentEvent_DoesNotRewriteReservation()
+		{
+			var setup = new TestSetup();
+			var job = setup.Api.Jobs.SaveAsTentative(setup.CreateJob(setup.CreateElementResource("Encoder")));
+			var reservation = setup.GetReservation(job.Id);
+			reservation.Status = ReservationStatus.Confirmed;
+			setup.ResourceManagerHelper.AddOrUpdateReservationInstances(reservation);
+			AssertFailureEvent(reservation);
+
+			setup.Counter.FailNextMessageWhen = message => message is SetReservationInstanceMessage;
+
+			var confirmed = setup.CountingApi.Jobs.Confirm(job);
+
+			Assert.AreEqual(JobState.Confirmed, confirmed.State);
+			Assert.IsFalse(setup.Counter.FailureTriggered, "The already-correct reservation should not be written again.");
 		}
 
 		[TestMethod]
@@ -241,7 +261,7 @@
 
 			setup.Api.Jobs.Start(job.Id);
 
-			Assert.AreEqual(ExpectedScript, setup.GetReservation(job.Id).OnStartActionsFailureEvent?.Script);
+			AssertFailureEvent(setup.GetReservation(job.Id));
 		}
 
 		[TestMethod]
@@ -507,6 +527,15 @@
 			Assert.IsFalse(stored.Errors.Any(x => x.Code == StartActionsFailedJobValidationError.ErrorCode), "Expected the reconciled job not to report the start failure.");
 			Assert.IsFalse(stored.NodeGraph.Nodes.OfType<JobResourceNode>().Single().HasError, "Expected the node error of the start failure to be cleared.");
 			Assert.IsFalse(stored.ActionRequired);
+		}
+
+		private static void AssertFailureEvent(ReservationInstance reservation)
+		{
+			Assert.AreNotEqual(Guid.Empty, reservation.ID);
+			var failureEvent = reservation.OnStartActionsFailureEvent;
+			Assert.IsNotNull(failureEvent, "Expected the reservation to have a start actions failure event.");
+			Assert.AreEqual("OnStartActionsFailureEvent", failureEvent.Name);
+			Assert.AreEqual($"Script:MediaOps_SRM_Scheduling Actions||Reservation ID={reservation.ID};Action=FAIL|||NoConfirmation,NoSetCheck,Asynchronous", failureEvent.Script);
 		}
 
 		private sealed class TestSetup
