@@ -2,6 +2,7 @@
 {
 	using System;
 	using System.Collections.Generic;
+	using System.Diagnostics;
 	using System.Linq;
 	using System.Threading;
 
@@ -39,13 +40,28 @@
 			}
 		}
 
-		public LockResult<T> LockAndExecute<T>(ICollection<T> apiObjects, Action<ICollection<T>> action) where T : ApiObject
+		// Replaced in tests to run LockAndExecute without real waits. The elapsed time must never go backwards.
+		internal Func<TimeSpan> GetElapsedTime { get; set; } = () => TimeSpan.FromSeconds((double)Stopwatch.GetTimestamp() / Stopwatch.Frequency);
+
+		internal Action<TimeSpan> Sleep { get; set; } = Thread.Sleep;
+
+		/// <summary>
+		/// Locks the objects and executes the action on the ones that were locked. Objects that could not be locked are
+		/// retried, without holding any lock in between and without repeating the action for objects already handled.
+		/// </summary>
+		/// <param name="apiObjects">The objects to lock.</param>
+		/// <param name="action">The action to execute on the locked objects. Its exceptions are not retried.</param>
+		/// <param name="maxWait">
+		/// The time after which no new attempt is made, including the time spent executing the action. By default, the
+		/// number of attempts is limited instead.
+		/// </param>
+		public LockResult<T> LockAndExecute<T>(ICollection<T> apiObjects, Action<ICollection<T>> action, TimeSpan? maxWait = null) where T : ApiObject
 		{
 			var result = LockAndExecuteInternal(apiObjects, lockedObjects =>
 			{
 				action(lockedObjects);
 				return (ICollection<object>)null;
-			});
+			}, maxWait);
 
 			return new LockResult<T>(result.FailedToLockObjects);
 		}
@@ -180,9 +196,11 @@
 			return new LockResult<T>(failedToLockObjects);
 		}
 
-		private LockAndExecuteResult<T, K> LockAndExecuteInternal<T, K>(ICollection<T> apiObjects, Func<ICollection<T>, ICollection<K>> action) where T : ApiObject
+		private LockAndExecuteResult<T, K> LockAndExecuteInternal<T, K>(ICollection<T> apiObjects, Func<ICollection<T>, ICollection<K>> action, TimeSpan? maxWait = null) where T : ApiObject
 		{
+			var startTime = GetElapsedTime();
 			int attempts = 0;
+			bool canRetry;
 			List<T> remainingObjectsToHandle = new List<T>(apiObjects);
 			List<K> allResults = new List<K>();
 
@@ -213,19 +231,23 @@
 					}
 				}
 
-				if (remainingObjectsToHandle.Any())
+				attempts++;
+
+				// Without a maximum wait, the last attempt is also followed by a sleep.
+				var timeLeft = maxWait.HasValue ? startTime + maxWait.Value - GetElapsedTime() : _sleepTime;
+				canRetry = maxWait.HasValue ? timeLeft > TimeSpan.Zero : attempts < MaxLockAttempts;
+
+				if (remainingObjectsToHandle.Any() && timeLeft > TimeSpan.Zero)
 				{
 					// if any remaining objects to lock, wait before retrying
-					Thread.Sleep(_sleepTime);
+					Sleep(timeLeft < _sleepTime ? timeLeft : _sleepTime);
 				}
-
-				attempts++;
 			}
-			while (attempts < MaxLockAttempts && remainingObjectsToHandle.Any());
+			while (canRetry && remainingObjectsToHandle.Any());
 
 			if (remainingObjectsToHandle.Any())
 			{
-				_logger.Error(this, "Failed to lock all {0} objects after {1} attempts. Remaining objects: {2}", [typeof(T).Name, MaxLockAttempts, string.Join(", ", remainingObjectsToHandle.Select(x => x.Id))]);
+				_logger.Error(this, "Failed to lock all {0} objects after {1} attempts. Remaining objects: {2}", [typeof(T).Name, attempts, string.Join(", ", remainingObjectsToHandle.Select(x => x.Id))]);
 			}
 
 			return new LockAndExecuteResult<T, K>(remainingObjectsToHandle, allResults);

@@ -19,6 +19,10 @@
 
 	internal class DomJobHandler : DomInstanceApiObjectValidator<DomJob>
 	{
+		// Stopping and completing a job follow shortly after it started running, and that transition can hold the job
+		// lock for longer than the default lock attempts take.
+		private static readonly TimeSpan ReservationEndLockMaxWait = TimeSpan.FromSeconds(15);
+
 		private readonly MediaOpsPlanApi planApi;
 		private readonly DateTimeOffset currentTime;
 
@@ -2339,9 +2343,9 @@
 			ValidateStateForStopAction(apiJobs);
 			ValidateNotRunningInPreRoll(apiJobs);
 			ValidateNotRunningInPostRoll(apiJobs);
-			ValidateNewPostRollEnd(apiJobs, options);
+			ValidateNewPostRollEnd(apiJobs, options, currentTime);
 
-			var lockResult = planApi.LockManager.LockAndExecute(apiJobs.Where(IsValid).ToList(), jobs => StopLocked(jobs, options));
+			var lockResult = planApi.LockManager.LockAndExecute(apiJobs.Where(IsValid).ToList(), jobs => StopLocked(jobs, options), ReservationEndLockMaxWait);
 			ReportError(lockResult);
 		}
 
@@ -2371,7 +2375,9 @@
 				"Only jobs in Running state can be stopped."));
 			ValidateNotRunningInPreRoll(apiJobs);
 			ValidateNotRunningInPostRoll(apiJobs);
-			ValidateNewPostRollEnd(apiJobs, options);
+
+			// The requested end can be reached while waiting for the lock, so it is compared with the time at this point.
+			ValidateNewPostRollEnd(apiJobs, options, DateTimeOffset.UtcNow);
 			apiJobs = apiJobs.Where(IsValid).ToList();
 			if (apiJobs.Count == 0)
 			{
@@ -2675,7 +2681,7 @@
 
 			ValidateStateForTransitionToCompletedAction(apiJobs);
 
-			var lockResult = planApi.LockManager.LockAndExecute(apiJobs.Where(IsValid).ToList(), TransitionToCompletedLocked);
+			var lockResult = planApi.LockManager.LockAndExecute(apiJobs.Where(IsValid).ToList(), TransitionToCompletedLocked, ReservationEndLockMaxWait);
 			ReportError(lockResult);
 		}
 
@@ -3827,7 +3833,7 @@
 			}
 		}
 
-		private void ValidateNewPostRollEnd(ICollection<Job> apiJobs, JobStopOptions options)
+		private void ValidateNewPostRollEnd(ICollection<Job> apiJobs, JobStopOptions options, DateTimeOffset time)
 		{
 			if (!options.NewPostRollEnd.HasValue)
 			{
@@ -3835,7 +3841,7 @@
 			}
 
 			var newPostRollEnd = options.NewPostRollEnd.Value;
-			if (newPostRollEnd >= currentTime + JobNodeTimingResolver.GuardTime)
+			if (newPostRollEnd >= time + JobNodeTimingResolver.GuardTime)
 			{
 				return;
 			}
