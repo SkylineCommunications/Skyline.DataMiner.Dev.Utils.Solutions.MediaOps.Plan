@@ -2422,7 +2422,14 @@
 			// re-timed, the ones that are now due must be triggered immediately and the remaining ones must be rescheduled.
 			// The Running-to-Completed transition that follows keeps the events as-is, so it cannot do this. Synchronize
 			// with the Running state because that transition may already have landed on the persisted instances.
-			SyncLiveOrchestration(SuccessfulItems.Select(x => new Job(planApi, x)).ToList(), JobState.Running);
+			// Jobs stopped in an earlier lock attempt are no longer locked and may have been changed since, so they are
+			// not synchronized again.
+			SyncLiveOrchestration(
+				SuccessfulItems
+					.Where(x => jobsById.ContainsKey(x.ID.Id))
+					.Select(x => new Job(planApi, x))
+					.ToList(),
+				JobState.Running);
 		}
 
 		// Moves the core reservation end of the jobs that need rescheduling to reservationEnd, persists it BEFORE the DOM

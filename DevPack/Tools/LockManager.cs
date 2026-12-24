@@ -52,8 +52,9 @@
 		/// <param name="apiObjects">The objects to lock.</param>
 		/// <param name="action">The action to execute on the locked objects. Its exceptions are not retried.</param>
 		/// <param name="maxWait">
-		/// The time after which no new attempt is made, including the time spent executing the action. By default, the
-		/// number of attempts is limited instead.
+		/// The time to keep retrying, including the time spent executing the action. A last attempt is made at the end of
+		/// this time, unless the wait before it ends more than one retry interval late. By default, the number of
+		/// attempts is limited instead.
 		/// </param>
 		public LockResult<T> LockAndExecute<T>(ICollection<T> apiObjects, Action<ICollection<T>> action, TimeSpan? maxWait = null) where T : ApiObject
 		{
@@ -241,6 +242,13 @@
 				{
 					// if any remaining objects to lock, wait before retrying
 					Sleep(timeLeft < _sleepTime ? timeLeft : _sleepTime);
+
+					// A sleep normally ends slightly late, which must not prevent the last attempt. On an overloaded system
+					// it can end so late that the caller no longer expects the action to be executed.
+					if (maxWait.HasValue && GetElapsedTime() - startTime > maxWait.Value + _sleepTime)
+					{
+						canRetry = false;
+					}
 				}
 			}
 			while (canRetry && remainingObjectsToHandle.Any());

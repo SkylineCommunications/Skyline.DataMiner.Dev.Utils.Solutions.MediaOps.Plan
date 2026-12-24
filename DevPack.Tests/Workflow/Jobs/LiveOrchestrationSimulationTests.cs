@@ -1344,6 +1344,49 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		}
 
 		[TestMethod]
+		public void Stop_StoppedJobChangedWhileWaitingForLockOfOtherJob_KeepsChangedPostRollStop()
+		{
+			var setup = CreateSetup();
+			var currentTime = DateTime.UtcNow.RoundToNextSecond();
+
+			var runningJobs = Enumerable.Range(0, 2)
+				.Select(_ => MakeRunning(setup, Confirm(setup, CreateJob(
+					setup,
+					preRollStart: currentTime.AddMinutes(-10),
+					start: currentTime.AddMinutes(-5),
+					end: currentTime.AddMinutes(20),
+					postRollEnd: currentTime.AddMinutes(25)))))
+				.ToList();
+			var firstJob = runningJobs[0];
+			var lockedJob = runningJobs[1];
+			var changedPostRollEnd = currentTime.AddMinutes(40);
+
+			var planApi = (MediaOpsPlanApi)setup.Api;
+			using var heldLock = new HeldLock(planApi, lockedJob);
+			_ = new FakeLockClock(planApi, TimeSpan.FromMilliseconds(500), () =>
+			{
+				// The first job is stopped and no longer locked at this point, so another user can change it.
+				var stoppedJob = planApi.Jobs.Read(firstJob.Id);
+				Assert.IsTrue(stoppedJob.End < firstJob.End, "Expected the first job to be stopped.");
+				stoppedJob.PostRollEnd = changedPostRollEnd;
+				planApi.Jobs.Update(stoppedJob);
+				heldLock.Release();
+			});
+
+			planApi.Jobs.Stop(runningJobs);
+
+			Assert.AreEqual(changedPostRollEnd, planApi.Jobs.Read(firstJob.Id).PostRollEnd.UtcDateTime, "Expected the changed post-roll end to be stored.");
+			Assert.AreEqual(
+				changedPostRollEnd,
+				GetEvent(GetLiveConfiguration(setup, firstJob), LiveEnums.EventType.PostrollStop).EventTime?.UtcDateTime,
+				"Expected the post-roll stop event to follow the changed post-roll end.");
+			Assert.AreEqual(
+				LiveEnums.EventState.Draft,
+				GetEvent(GetLiveConfiguration(setup, lockedJob), LiveEnums.EventType.PostrollStart).EventState,
+				"Expected the job that was stopped later to be synchronized as well.");
+		}
+
+		[TestMethod]
 		public void Stop_RunningJobWithoutPostRoll_TriggersAllEndEvents()
 		{
 			var setup = CreateSetup();

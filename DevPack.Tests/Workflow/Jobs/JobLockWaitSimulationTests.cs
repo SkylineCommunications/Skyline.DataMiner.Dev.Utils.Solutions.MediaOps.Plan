@@ -49,7 +49,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 				ResourceManagerHelper.AddOrUpdateReservationInstances(reservation);
 			}
 
-			public Job CreateStartedJob()
+			public Job CreateStartedJob(bool withPostRoll = true)
 			{
 				var prefix = Guid.NewGuid();
 				var currentTime = DateTime.UtcNow.RoundToNextSecond();
@@ -63,7 +63,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 					Start = currentTime.AddMinutes(10),
 					End = currentTime.AddMinutes(20),
 					PreRollStart = currentTime.AddMinutes(10),
-					PostRollEnd = currentTime.AddMinutes(30),
+					PostRollEnd = currentTime.AddMinutes(withPostRoll ? 30 : 20),
 				};
 				job.NodeGraph.Add(new JobResourceNode(pool, resource));
 
@@ -75,9 +75,9 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 				return startedJob;
 			}
 
-			public Job CreateRunningJob()
+			public Job CreateRunningJob(bool withPostRoll = true)
 			{
-				return PlanApi.Jobs.TransitionToRunning(CreateStartedJob());
+				return PlanApi.Jobs.TransitionToRunning(CreateStartedJob(withPostRoll));
 			}
 		}
 
@@ -94,6 +94,24 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			Assert.IsTrue(stoppedJob.End < heldLock.ReleasedAt, "Expected the end to be the time the stop was requested, not the time the lock was granted.");
 			Assert.AreEqual(runningJob.PostRollEnd, stoppedJob.PostRollEnd, "Expected the configured post-roll end to be kept.");
 			Assert.AreEqual(stoppedJob.End, context.PlanApi.Jobs.Read(runningJob.Id).End, "Expected the new end to be stored.");
+		}
+
+		[TestMethod]
+		public void Stop_WithoutPostRoll_LockReleasedAfterDefaultRetries_EndsReservationAtRequestedTime()
+		{
+			var context = new Context();
+			var runningJob = context.CreateRunningJob(withPostRoll: false);
+
+			using var heldLock = new HeldLock(context.PlanApi, runningJob, TimeSpan.FromSeconds(4));
+
+			context.PlanApi.Jobs.Stop(runningJob);
+
+			var reservationEnd = context.GetReservation(runningJob.Id).End;
+			Assert.IsTrue(reservationEnd < heldLock.ReleasedAt.UtcDateTime, "Expected the reservation to end when the stop was requested, not when the lock was granted.");
+
+			var storedJob = context.PlanApi.Jobs.Read(runningJob.Id);
+			Assert.AreEqual(reservationEnd, storedJob.End.UtcDateTime, "Expected the stored end to be the reservation end.");
+			Assert.AreEqual(reservationEnd, storedJob.PostRollEnd.UtcDateTime, "Expected the stored post-roll end to be the reservation end.");
 		}
 
 		[TestMethod]

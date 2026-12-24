@@ -59,6 +59,26 @@ namespace RT_MediaOps.Plan.Tools
 		}
 
 		[TestMethod]
+		[DataRow(0.02, true, DisplayName = "Shortly after the end of the wait")]
+		[DataRow(10, false, DisplayName = "Long after the end of the wait")]
+		public void LockAndExecute_MaxWait_LastSleepEndsLate_OnlyRetriesShortlyAfterEndOfWait(double secondsLate, bool isRetryExpected)
+		{
+			using var heldLock = new HeldLock(planApi, job);
+			FakeLockClock? clock = null;
+			clock = new FakeLockClock(planApi, TimeSpan.FromSeconds(1.2), () =>
+			{
+				clock!.Advance(TimeSpan.FromSeconds(secondsLate));
+				heldLock.Release();
+			});
+			var isExecuted = false;
+
+			var result = planApi.LockManager.LockAndExecute([job], _ => isExecuted = true, TimeSpan.FromSeconds(1.2));
+
+			Assert.AreEqual(isRetryExpected, isExecuted);
+			Assert.AreEqual(isRetryExpected, result.AllLocksGranted);
+		}
+
+		[TestMethod]
 		public void LockAndExecute_MaxWait_PartOfObjectsLocked_RetriesOnlyOthersWithoutHoldingLocks()
 		{
 			using var heldLock = new HeldLock(planApi, otherJob);
