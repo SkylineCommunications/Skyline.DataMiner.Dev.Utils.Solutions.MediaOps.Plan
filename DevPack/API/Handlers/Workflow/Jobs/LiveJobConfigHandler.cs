@@ -5,6 +5,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	using System.Globalization;
 	using System.Linq;
 
+	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.Solutions.MediaOps.Live.Orchestration.Script.Inputs;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.Extensions;
 	using Skyline.DataMiner.Utils.SecureCoding.SecureSerialization.Json.Newtonsoft;
@@ -12,6 +13,27 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 	using ConnectivityLevel = Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.ConnectivityManagement.Level;
 	using Live = Skyline.DataMiner.Solutions.MediaOps.Live.API.Objects.Orchestration;
 	using LiveEnums = Skyline.DataMiner.Solutions.MediaOps.Live.API.Enums;
+
+	/// <summary>
+	/// Defines which MediaOps Live end events may be moved to keep the events of a stopped job in a valid order.
+	/// </summary>
+	internal enum LiveStopOrderCorrection
+	{
+		/// <summary>
+		/// The job is not being stopped, so no event may be moved.
+		/// </summary>
+		None,
+
+		/// <summary>
+		/// The post-roll end is configured or explicitly requested, so only the post-roll start may be moved.
+		/// </summary>
+		PostRollStartOnly,
+
+		/// <summary>
+		/// The job has no post-roll, so the post-roll start and stop may be moved together.
+		/// </summary>
+		PostRollStartAndStop,
+	}
 
 	/// <summary>
 	/// Provides functionality to handle the orchestration configuration for a job in MediaOps Live.
@@ -24,6 +46,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		private readonly Job _job;
 		private readonly JobState _targetState;
 		private readonly DateTimeOffset _currentTime;
+		private readonly LiveStopOrderCorrection _stopOrderCorrection;
 		private readonly JobReferenceResolver _referenceResolver;
 		private readonly ReferenceDefinitionCache _referenceDefinitions;
 		private readonly Live.OrchestrationJobConfiguration _liveConfiguration;
@@ -33,12 +56,13 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 		private readonly Lazy<Dictionary<Guid, Resource>> _lazyResourcesById;
 		private readonly Lazy<Dictionary<Guid, ResourcePool>> _lazyResourcePoolsById;
 
-		private LiveJobConfigHandler(MediaOpsPlanApi planApi, Job job, JobState targetState, ReferenceDefinitionCache referenceDefinitions, DateTimeOffset currentTime)
+		private LiveJobConfigHandler(MediaOpsPlanApi planApi, Job job, JobState targetState, ReferenceDefinitionCache referenceDefinitions, DateTimeOffset currentTime, LiveStopOrderCorrection stopOrderCorrection)
 		{
 			_planApi = planApi ?? throw new ArgumentNullException(nameof(planApi));
 			_job = job ?? throw new ArgumentNullException(nameof(job));
 			_targetState = targetState;
 			_currentTime = currentTime;
+			_stopOrderCorrection = stopOrderCorrection;
 
 			_referenceDefinitions = referenceDefinitions ?? new ReferenceDefinitionCache(planApi);
 			_referenceResolver = new JobReferenceResolver(planApi, job, _referenceDefinitions);
@@ -55,7 +79,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 
 		private Dictionary<Guid, ResourcePool> ResourcePoolsById => _lazyResourcePoolsById.Value;
 
-		internal static void SetLiveJobConfigForJob(MediaOpsPlanApi planApi, Job job, JobState targetState, ReferenceDefinitionCache referenceDefinitions, DateTimeOffset currentTime)
+		internal static void SetLiveJobConfigForJob(MediaOpsPlanApi planApi, Job job, JobState targetState, ReferenceDefinitionCache referenceDefinitions, DateTimeOffset currentTime, LiveStopOrderCorrection stopOrderCorrection = LiveStopOrderCorrection.None)
 		{
 			if (planApi == null)
 			{
@@ -68,7 +92,7 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 				return;
 			}
 
-			new LiveJobConfigHandler(planApi, job, targetState, referenceDefinitions, currentTime).ScheduleOrTriggerEvents();
+			new LiveJobConfigHandler(planApi, job, targetState, referenceDefinitions, currentTime, stopOrderCorrection).ScheduleOrTriggerEvents();
 		}
 
 		internal static void DeleteLiveJobConfigForJob(MediaOpsPlanApi planApi, Job job)
@@ -192,8 +216,87 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 			}
 		}
 
+		/// <summary>
+		/// Moves the end events that a stop triggers immediately up to the time the preceding event actually started, when
+		/// that event started later than the end of the stopped job, which made MediaOps Live reject the whole configuration.
+		/// Only the MediaOps Live event times change. Nothing changes when this cannot result in a valid order.
+		/// </summary>
+		/// <param name="eventsToTrigger">The events that are triggered once the configuration is saved.</param>
+		/// <returns>The description of the correction, or <see langword="null"/> when nothing was corrected.</returns>
+		private string CorrectEndEventOrderForStop(ICollection<Live.OrchestrationEvent> eventsToTrigger)
+		{
+			// MediaOps Live validates the stored version of preserved events, and may have started events since they were read.
+			var storedEventsById = _planApi.LiveApi.Orchestration.ReadEvents(new ORFilterElement<Live.OrchestrationEvent>(
+					_liveConfiguration.OrchestrationEvents.Select(e => Live.OrchestrationEventExposers.ID.Equal(e.ID)).ToArray()))
+				.ToDictionary(e => e.ID);
+
+			DateTimeOffset? GetEffectiveTime(LiveEnums.EventType eventType)
+			{
+				Live.OrchestrationEvent liveEvent = _liveConfiguration.OrchestrationEvents.SingleOrDefault(e => e.EventType == eventType);
+				if (liveEvent != null && _preservedEventIds.Contains(liveEvent.ID) && storedEventsById.TryGetValue(liveEvent.ID, out var storedEvent))
+				{
+					liveEvent = storedEvent;
+				}
+
+				return liveEvent?.ActualStartTime ?? liveEvent?.EventTime;
+			}
+
+			bool CanMove(Live.OrchestrationEvent liveEvent)
+			{
+				// An actual start time takes precedence over the event time, so moving such an event has no effect.
+				return liveEvent != null
+					&& eventsToTrigger.Contains(liveEvent)
+					&& !liveEvent.ActualStartTime.HasValue
+					&& (!storedEventsById.TryGetValue(liveEvent.ID, out var storedEvent)
+						|| (!storedEvent.ActualStartTime.HasValue
+							&& (storedEvent.EventState == LiveEnums.EventState.Draft || storedEvent.EventState == LiveEnums.EventState.Confirmed)));
+			}
+
+			var preRollStart = GetEffectiveTime(LiveEnums.EventType.PrerollStart);
+			var preRollStop = GetEffectiveTime(LiveEnums.EventType.PrerollStop);
+			var postRollStart = GetEffectiveTime(LiveEnums.EventType.PostrollStart);
+			var postRollStop = GetEffectiveTime(LiveEnums.EventType.PostrollStop);
+
+			if (!(postRollStart < preRollStop) || preRollStart > preRollStop || preRollStop > DateTimeOffset.UtcNow)
+			{
+				// The order is already valid, cannot be fixed by moving the end events or would delay their execution.
+				return null;
+			}
+
+			var eventsToMove = new List<Live.OrchestrationEventConfiguration>
+			{
+				_liveConfiguration.OrchestrationEvents.Single(e => e.EventType == LiveEnums.EventType.PostrollStart),
+			};
+
+			if (_stopOrderCorrection == LiveStopOrderCorrection.PostRollStartAndStop)
+			{
+				eventsToMove.Add(_liveConfiguration.OrchestrationEvents.SingleOrDefault(e => e.EventType == LiveEnums.EventType.PostrollStop));
+			}
+			else if (!(preRollStop <= postRollStop))
+			{
+				// The post-roll end is fixed, so the post-roll start cannot move past it.
+				return null;
+			}
+
+			if (!eventsToMove.All(CanMove))
+			{
+				return null;
+			}
+
+			var changes = new List<string>();
+			foreach (var eventToMove in eventsToMove)
+			{
+				changes.Add($"{eventToMove.EventType} from {eventToMove.EventTime:O} to {preRollStop:O}");
+				eventToMove.EventTime = preRollStop;
+			}
+
+			return $"Moved the orchestration events that are triggered by the stop of job {_job.Id} to the time of the preceding {LiveEnums.EventType.PrerollStop} event: {String.Join(", ", changes)}.";
+		}
+
 		private void SaveConfiguration(List<Live.OrchestrationEvent> eventsToTrigger)
 		{
+			string stopCorrection = null;
+
 			while (true)
 			{
 				try
@@ -207,7 +310,24 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.API
 						_planApi.LiveApi.Orchestration.SaveOrchestrationJobConfigurationPreservingEvents(_liveConfiguration, _preservedEventIds);
 					}
 
+					if (stopCorrection != null)
+					{
+						_planApi.Logger.Information(this, stopCorrection);
+					}
+
 					return;
+				}
+				catch (InvalidOperationException ex) when (_stopOrderCorrection != LiveStopOrderCorrection.None
+					&& stopCorrection == null
+					&& ex.Message == "Event of type PostrollStart can not be scheduled before an event of type PrerollStop")
+				{
+					// Live has no typed error for this either and checks it before scheduling or writing any event. Only one
+					// correction is attempted, so the error is still reported when Live rejects the corrected order as well.
+					stopCorrection = CorrectEndEventOrderForStop(eventsToTrigger);
+					if (stopCorrection == null)
+					{
+						throw;
+					}
 				}
 				catch (InvalidOperationException ex) when ((_targetState == JobState.Confirmed || _targetState == JobState.Running)
 					&& (ex.Message == "Cannot save/update an event with 'Confirmed' state that starts in less than 5 seconds."

@@ -2416,7 +2416,13 @@
 			// re-timed, the ones that are now due must be triggered immediately and the remaining ones must be rescheduled.
 			// The Running-to-Completed transition that follows keeps the events as-is, so it cannot do this. Synchronize
 			// with the Running state because that transition may already have landed on the persisted instances.
-			SyncLiveOrchestration(SuccessfulItems.Select(x => new Job(planApi, x)).ToList(), JobState.Running);
+			var jobIdsWithoutPostRoll = options.NewPostRollEnd.HasValue
+				? new HashSet<Guid>()
+				: jobsToReschedule.Select(x => x.Id).ToHashSet();
+			SyncLiveOrchestration(
+				SuccessfulItems.Select(x => new Job(planApi, x)).ToList(),
+				JobState.Running,
+				job => jobIdsWithoutPostRoll.Contains(job.Id) ? LiveStopOrderCorrection.PostRollStartAndStop : LiveStopOrderCorrection.PostRollStartOnly);
 		}
 
 		// Moves the core reservation end of the jobs that need rescheduling to reservationEnd, persists it BEFORE the DOM
@@ -2911,8 +2917,9 @@
 		/// </summary>
 		/// <param name="apiJobs">The jobs to synchronize. Only valid jobs are synchronized.</param>
 		/// <param name="overrideState">When provided, the state to synchronize the jobs with instead of each job's own state.</param>
+		/// <param name="getStopOrderCorrection">When the jobs are being stopped, gets which end events may be moved to keep the events of a job in a valid order.</param>
 		/// <exception cref="ArgumentNullException"><paramref name="apiJobs"/> is <see langword="null"/>.</exception>
-		private void SyncLiveOrchestration(IEnumerable<Job> apiJobs, JobState? overrideState = null)
+		private void SyncLiveOrchestration(IEnumerable<Job> apiJobs, JobState? overrideState = null, Func<Job, LiveStopOrderCorrection> getStopOrderCorrection = null)
 		{
 			if (apiJobs == null)
 			{
@@ -2931,10 +2938,11 @@
 			foreach (var job in jobsToSync)
 			{
 				var state = overrideState ?? job.State;
+				var stopOrderCorrection = getStopOrderCorrection?.Invoke(job) ?? LiveStopOrderCorrection.None;
 
 				try
 				{
-					LiveJobConfigHandler.SetLiveJobConfigForJob(planApi, job, state, referenceDefinitions, currentTime);
+					LiveJobConfigHandler.SetLiveJobConfigForJob(planApi, job, state, referenceDefinitions, currentTime, stopOrderCorrection);
 				}
 				catch (Exception ex)
 				{
