@@ -3,6 +3,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 	using System;
 	using System.Collections.Generic;
 	using System.Linq;
+	using System.Threading;
 
 	using RT_MediaOps.Plan.Extensions;
 	using RT_MediaOps.Plan.Simulation;
@@ -50,6 +51,9 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 
 		private const string OrchestrationModuleId = "(slc)orchestration";
 
+		private static readonly string ResourceDefinitionId =
+			Skyline.DataMiner.Solutions.MediaOps.Plan.Storage.DOM.SlcResource_Studio.SlcResource_StudioIds.Definitions.Resource.Id.ToString();
+
 		// The MediaOps Live storage model is internal, so the event state is addressed by its DOM identifiers.
 		private static readonly SectionDefinitionID OrchestrationEventInfoSectionId =
 			new SectionDefinitionID(new Guid("43b3a199-8d6d-4cc9-ac63-3504f50e5ee5")) { ModuleId = OrchestrationModuleId };
@@ -67,13 +71,19 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 
 		private static TestSetup CreateSetup()
 		{
+			return CreateSetup(out _);
+		}
+
+		private static TestSetup CreateSetup(out CountingConnection planConnection)
+		{
 			var dms = MediaOpsPlanSimulation.Create(installMediaOpsLive: true);
 			dms.AddScript(OrchestrationScriptName, MediaOpsPlanSimulation.OrchestrationScriptFolder);
 
 			var connection = dms.CreateConnection();
 
 			var logger = new ErrorCollectingLogger();
-			var api = connection.GetMediaOpsPlanApi();
+			planConnection = new CountingConnection(connection);
+			var api = planConnection.GetMediaOpsPlanApi();
 			api.SetLogger(logger);
 
 			return new TestSetup(
@@ -277,6 +287,139 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			section.AddOrUpdateValue(OrchestrationEventTimeFieldId, eventTime.UtcDateTime);
 
 			domHelper.DomInstances.Update(instance);
+		}
+
+		private static Job CreateRunningJob(TestSetup setup, bool hasPostRoll)
+		{
+			var currentTime = DateTime.UtcNow.RoundToNextSecond();
+
+			return MakeRunning(setup, Confirm(setup, CreateJob(
+				setup,
+				preRollStart: currentTime.AddMinutes(-10),
+				start: currentTime.AddMinutes(-5),
+				end: currentTime.AddMinutes(20),
+				postRollEnd: currentTime.AddMinutes(hasPostRoll ? 25 : 20))));
+		}
+
+		// Runs the action once, while the stop saves the job: after it captured its time, before it reads MediaOps Live.
+		private static void OnJobSave(CountingConnection planConnection, Action action)
+		{
+			planConnection.FailNextMessageWhen = message =>
+			{
+				if (message is ManagerStoreBulkCreateOrUpdateRequest<DomInstance> write && write.ModuleId == "(slc)workflow")
+				{
+					planConnection.FailNextMessageWhen = null;
+					action();
+				}
+
+				return false;
+			};
+		}
+
+		// Mirrors MediaOps Live recording the actual start when it begins executing the pre-roll stop event.
+		private static DateTimeOffset StartPreRollStopNow(TestSetup setup, Job job)
+		{
+			// MediaOps Live stores whole seconds and validates against the system clock, so wait for the first second after
+			// the one of the stop.
+			var nextSecond = TruncateToSecond(DateTimeOffset.UtcNow).AddSeconds(1);
+			SpinWait.SpinUntil(() => DateTimeOffset.UtcNow >= nextSecond);
+
+			var actualStart = TruncateToSecond(DateTimeOffset.UtcNow);
+			StartPreRollStop(setup, job, actualStart);
+
+			return actualStart;
+		}
+
+		private static void StartPreRollStop(TestSetup setup, Job job, DateTimeOffset actualStart)
+		{
+			var preRollStopId = GetStoredEvents(setup, job)[LiveEnums.EventType.PrerollStop].ID;
+			SetOrchestrationEventState(setup, preRollStopId, LiveEnums.EventState.Completed);
+			SetOrchestrationEventActualStartTime(setup, preRollStopId, actualStart);
+		}
+
+		private static Dictionary<LiveEnums.EventType, LiveOrchestration.OrchestrationEventConfiguration> GetStoredEvents(TestSetup setup, Job job)
+		{
+			return setup.LiveApi.Orchestration.GetOrchestrationJobConfiguration(job.Id.ToString())
+				.OrchestrationEvents.ToDictionary(x => x.EventType);
+		}
+
+		// Runs the action once, before the first read of the DOM module, optionally limited to one DOM definition.
+		private static void OnRead(CountingConnection planConnection, string moduleId, string? definitionId, Action action)
+		{
+			planConnection.FailNextMessageWhen = message =>
+			{
+				var (readModuleId, filter) = message switch
+				{
+					ManagerStoreReadRequest<DomInstance> read => (read.ModuleId, read.Query?.Filter?.ToString()),
+					ManagerStoreStartPagingRequest<DomInstance> paging => (paging.ModuleId, paging.Filter?.Filter?.ToString()),
+					_ => (null, null),
+				};
+
+				if (readModuleId == moduleId && (definitionId == null || filter?.IndexOf(definitionId, StringComparison.OrdinalIgnoreCase) >= 0))
+				{
+					planConnection.FailNextMessageWhen = null;
+					action();
+				}
+
+				return false;
+			};
+		}
+
+		private static void SynchronizeWithLive(TestSetup setup, Job job, DateTimeOffset currentTime, LiveStopOrderCorrection stopOrderCorrection)
+		{
+			LiveJobConfigHandler.SetLiveJobConfigForJob((MediaOpsPlanApi)setup.Api, job, JobState.Running, null, currentTime, stopOrderCorrection);
+		}
+
+		private static ReservationInstance GetReservation(TestSetup setup, Guid jobId)
+		{
+			return setup.ResourceManagerHelper.GetReservationInstances(
+				ReservationInstanceExposers.Properties.StringField("Job ID").Equal(Convert.ToString(jobId))).Single();
+		}
+
+		private static DateTimeOffset TruncateToSecond(DateTimeOffset time)
+		{
+			return time.AddTicks(-(time.Ticks % TimeSpan.TicksPerSecond));
+		}
+
+
+		private static void AssertTriggeredOnce(TestSetup setup, LiveOrchestration.OrchestrationEventConfiguration liveEvent, DateTimeOffset expectedTime)
+		{
+			Assert.AreEqual(expectedTime, liveEvent.EventTime, $"Unexpected time of the {liveEvent.EventType} event.");
+			Assert.AreEqual(expectedTime, liveEvent.ActualStartTime, $"Expected the {liveEvent.EventType} event to be handed off at its own time.");
+			Assert.AreEqual(LiveEnums.EventState.Draft, liveEvent.EventState);
+			Assert.IsNull(liveEvent.SchedulerReference, $"Expected the {liveEvent.EventType} event not to be scheduled as well.");
+			Assert.AreEqual(1, GetTriggerCount(setup, liveEvent.ID), $"Expected the {liveEvent.EventType} event to be triggered exactly once.");
+		}
+
+		private static void AssertOrderRejectedWithoutChanges(TestSetup setup, Job stoppedJob, Dictionary<LiveEnums.EventType, LiveOrchestration.OrchestrationEventConfiguration> before)
+		{
+			Assert.AreEqual(1, setup.Logger.Errors.Count, String.Join(Environment.NewLine, setup.Logger.Errors));
+			StringAssert.Contains(setup.Logger.Errors[0], $"Failed to synchronize orchestration events for job {stoppedJob.Id}");
+			StringAssert.Contains(setup.Logger.Errors[0], "can not be scheduled before an event of type");
+			Assert.IsFalse(setup.Logger.Informations.Any(x => x.Contains("Moved the orchestration events")));
+			AssertEndEventsUnchanged(setup, stoppedJob, before);
+		}
+
+		private static void AssertEndEventsUnchanged(TestSetup setup, Job job, Dictionary<LiveEnums.EventType, LiveOrchestration.OrchestrationEventConfiguration> before)
+		{
+			var after = GetStoredEvents(setup, job);
+			foreach (var eventType in new[] { LiveEnums.EventType.PostrollStart, LiveEnums.EventType.PostrollStop })
+			{
+				Assert.AreEqual(before[eventType].EventTime, after[eventType].EventTime);
+				Assert.AreEqual(before[eventType].ActualStartTime, after[eventType].ActualStartTime);
+				Assert.AreEqual(before[eventType].EventState, after[eventType].EventState);
+				Assert.AreEqual(before[eventType].SchedulerReference, after[eventType].SchedulerReference);
+				Assert.AreEqual(0, GetTriggerCount(setup, after[eventType].ID), $"Expected the {eventType} event not to be triggered.");
+			}
+		}
+
+		private static string Describe(Job job, Dictionary<LiveEnums.EventType, LiveOrchestration.OrchestrationEventConfiguration> events)
+		{
+			var requestedTimes = $"Job: PreRollStart={job.PreRollStart:O}, Start={job.Start:O}, End={job.End:O}, PostRollEnd={job.PostRollEnd:O}";
+			var storedTimes = events.Values.OrderBy(x => x.EventType)
+				.Select(x => $"{x.EventType}: scheduled={x.EventTime:O}, actual={x.ActualStartTime:O}, state={x.EventState}");
+
+			return String.Join(Environment.NewLine, new[] { requestedTimes }.Concat(storedTimes));
 		}
 
 		[TestMethod]
@@ -1486,6 +1629,229 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		}
 
 		[TestMethod]
+		public void Stop_PreRollStopStartsLateDuringStopWithoutPostRoll_TriggersBothEndEventsOnce()
+		{
+			var setup = CreateSetup(out var planConnection);
+			var runningJob = CreateRunningJob(setup, hasPostRoll: false);
+			DateTimeOffset actualStart = default;
+			OnJobSave(planConnection, () => actualStart = StartPreRollStopNow(setup, runningJob));
+
+			var stoppedJob = setup.Api.Jobs.Stop(runningJob);
+
+			var events = GetStoredEvents(setup, stoppedJob);
+			Assert.IsTrue(stoppedJob.End < actualStart, "Expected the pre-roll stop to have started after the persisted job end.");
+			Assert.AreEqual(0, setup.Logger.Errors.Count, $"{Describe(stoppedJob, events)}{Environment.NewLine}{String.Join(Environment.NewLine, setup.Logger.Errors)}");
+
+			AssertTriggeredOnce(setup, events[LiveEnums.EventType.PostrollStart], actualStart);
+			AssertTriggeredOnce(setup, events[LiveEnums.EventType.PostrollStop], actualStart);
+			Assert.AreEqual(actualStart, events[LiveEnums.EventType.PrerollStop].ActualStartTime, "Expected the actual start of the pre-roll stop to be kept.");
+			Assert.AreEqual(LiveEnums.EventState.Completed, events[LiveEnums.EventType.PrerollStop].EventState);
+
+			var correction = setup.Logger.Informations.Single(x => x.Contains("Moved the orchestration events"));
+			StringAssert.Contains(correction, stoppedJob.Id.ToString());
+			var liveEnd = TruncateToSecond(stoppedJob.End);
+			StringAssert.Contains(correction, $"PostrollStart from {liveEnd:O} to {actualStart:O}");
+			StringAssert.Contains(correction, $"PostrollStop from {liveEnd:O} to {actualStart:O}");
+
+			// Only MediaOps Live is corrected: the job and its reservation keep the end of the stop.
+			Assert.AreEqual(stoppedJob.End, stoppedJob.PostRollEnd);
+			var reservation = GetReservation(setup, stoppedJob.Id);
+			Assert.AreEqual(stoppedJob.PostRollEnd.UtcDateTime, reservation.End, "Expected the reservation end to match the persisted post-roll end.");
+
+			// The transition that follows a stop must not hand the corrected events off again.
+			SetReservationStatus(setup, stoppedJob.Id, ReservationStatus.Ended);
+			var completedJob = setup.Api.Jobs.TransitionToCompleted(stoppedJob);
+			events = GetStoredEvents(setup, completedJob);
+			Assert.AreEqual(stoppedJob.End, completedJob.End);
+			AssertTriggeredOnce(setup, events[LiveEnums.EventType.PostrollStart], actualStart);
+			AssertTriggeredOnce(setup, events[LiveEnums.EventType.PostrollStop], actualStart);
+		}
+
+		[TestMethod]
+		public void Stop_PreRollStopStartsAfterLiveConfigurationWasRead_UsesStoredActualStart()
+		{
+			var setup = CreateSetup(out var planConnection);
+			var runningJob = CreateRunningJob(setup, hasPostRoll: false);
+			DateTimeOffset actualStart = default;
+			OnJobSave(planConnection, () => OnRead(planConnection, OrchestrationModuleId, null, () =>
+				OnRead(planConnection, "(slc)resource_studio", ResourceDefinitionId, () => actualStart = StartPreRollStopNow(setup, runningJob))));
+
+			var stoppedJob = setup.Api.Jobs.Stop(runningJob);
+
+			Assert.AreNotEqual(default, actualStart, "Expected the pre-roll stop to start during the synchronization.");
+			var events = GetStoredEvents(setup, stoppedJob);
+			Assert.AreEqual(0, setup.Logger.Errors.Count, $"{Describe(stoppedJob, events)}{Environment.NewLine}{String.Join(Environment.NewLine, setup.Logger.Errors)}");
+			AssertTriggeredOnce(setup, events[LiveEnums.EventType.PostrollStart], actualStart);
+			AssertTriggeredOnce(setup, events[LiveEnums.EventType.PostrollStop], actualStart);
+			Assert.AreEqual(actualStart, events[LiveEnums.EventType.PrerollStop].ActualStartTime);
+		}
+
+		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public void Stop_PreRollStopStartsLateWithFixedPostRollEnd_MovesOnlyPostRollStart(bool explicitEnd)
+		{
+			var setup = CreateSetup(out var planConnection);
+			var runningJob = CreateRunningJob(setup, hasPostRoll: !explicitEnd);
+			var postRollEnd = explicitEnd ? runningJob.End.AddMinutes(-5) : runningJob.PostRollEnd;
+			DateTimeOffset actualStart = default;
+			OnJobSave(planConnection, () => actualStart = StartPreRollStopNow(setup, runningJob));
+
+			var stoppedJob = setup.Api.Jobs.Stop(runningJob, new JobStopOptions { NewPostRollEnd = explicitEnd ? postRollEnd : null });
+
+			var events = GetStoredEvents(setup, stoppedJob);
+			Assert.AreEqual(0, setup.Logger.Errors.Count, String.Join(Environment.NewLine, setup.Logger.Errors));
+			AssertTriggeredOnce(setup, events[LiveEnums.EventType.PostrollStart], actualStart);
+
+			var postRollStop = events[LiveEnums.EventType.PostrollStop];
+			Assert.AreEqual(postRollEnd, postRollStop.EventTime, "Expected the post-roll end to stay fixed.");
+			Assert.AreEqual(LiveEnums.EventState.Confirmed, postRollStop.EventState);
+			Assert.IsNotNull(postRollStop.SchedulerReference);
+			Assert.AreEqual(0, GetTriggerCount(setup, postRollStop.ID));
+
+			Assert.IsTrue(stoppedJob.End < actualStart);
+			Assert.AreEqual(postRollEnd, stoppedJob.PostRollEnd);
+			Assert.AreEqual(postRollEnd.UtcDateTime, GetReservation(setup, stoppedJob.Id).End);
+			Assert.IsFalse(setup.Logger.Informations.Single(x => x.Contains("Moved the orchestration events")).Contains("PostrollStop from"));
+		}
+
+		[TestMethod]
+		public void Stop_ExplicitEndCrossesSchedulingCutoff_TriggersPostRollStopWithoutMovingIt()
+		{
+			var setup = CreateSetup();
+			var runningJob = CreateRunningJob(setup, hasPostRoll: false);
+
+			// The end was still schedulable when the stop started 10 seconds ago, but is no longer when MediaOps Live is saved.
+			var actualStart = TruncateToSecond(DateTimeOffset.UtcNow);
+			var stopTime = actualStart.AddSeconds(-10);
+			var postRollEnd = actualStart.AddSeconds(4);
+			StartPreRollStop(setup, runningJob, actualStart);
+			runningJob.End = stopTime;
+			runningJob.PostRollEnd = postRollEnd;
+
+			SynchronizeWithLive(setup, runningJob, stopTime, LiveStopOrderCorrection.PostRollStartOnly);
+
+			var events = GetStoredEvents(setup, runningJob);
+			AssertTriggeredOnce(setup, events[LiveEnums.EventType.PostrollStart], actualStart);
+			AssertTriggeredOnce(setup, events[LiveEnums.EventType.PostrollStop], postRollEnd);
+		}
+
+		[TestMethod]
+		public void Stop_PreRollStopStartsAfterExplicitEnd_KeepsValidationErrorWithoutPartialChanges()
+		{
+			var setup = CreateSetup();
+			var runningJob = CreateRunningJob(setup, hasPostRoll: false);
+			var before = GetStoredEvents(setup, runningJob);
+			var actualStart = TruncateToSecond(DateTimeOffset.UtcNow);
+			var stopTime = actualStart.AddSeconds(-10);
+			StartPreRollStop(setup, runningJob, actualStart);
+			runningJob.End = stopTime;
+			runningJob.PostRollEnd = actualStart.AddSeconds(-1);
+
+			var exception = Assert.ThrowsException<InvalidOperationException>(
+				() => SynchronizeWithLive(setup, runningJob, stopTime, LiveStopOrderCorrection.PostRollStartOnly));
+
+			StringAssert.Contains(exception.Message, "PostrollStart can not be scheduled before an event of type PrerollStop");
+			AssertEndEventsUnchanged(setup, runningJob, before);
+		}
+
+		[TestMethod]
+		public void Stop_PreRollStopStartIsNotDue_KeepsValidationErrorWithoutPartialChanges()
+		{
+			var setup = CreateSetup();
+			var runningJob = CreateRunningJob(setup, hasPostRoll: false);
+			var before = GetStoredEvents(setup, runningJob);
+			SetOrchestrationEventActualStartTime(setup, before[LiveEnums.EventType.PrerollStop].ID, DateTimeOffset.UtcNow.AddMinutes(5));
+
+			var stoppedJob = setup.Api.Jobs.Stop(runningJob);
+
+			AssertOrderRejectedWithoutChanges(setup, stoppedJob, before);
+		}
+
+		[TestMethod]
+		[DataRow(LiveEnums.EventType.PostrollStart)]
+		[DataRow(LiveEnums.EventType.PostrollStop)]
+		public void Stop_EndEventAlreadyStartedBeforePreRollStop_KeepsValidationErrorWithoutPartialChanges(LiveEnums.EventType startedEventType)
+		{
+			var setup = CreateSetup(out var planConnection);
+			var runningJob = CreateRunningJob(setup, hasPostRoll: false);
+			var startedEvent = GetStoredEvents(setup, runningJob)[startedEventType];
+			var startedAt = TruncateToSecond(DateTimeOffset.UtcNow);
+			SetOrchestrationEventState(setup, startedEvent.ID, LiveEnums.EventState.Completed);
+			SetOrchestrationEventActualStartTime(setup, startedEvent.ID, startedAt);
+			var before = GetStoredEvents(setup, runningJob);
+			OnJobSave(planConnection, () => StartPreRollStopNow(setup, runningJob));
+
+			var stoppedJob = setup.Api.Jobs.Stop(runningJob);
+
+			AssertOrderRejectedWithoutChanges(setup, stoppedJob, before);
+		}
+
+		[TestMethod]
+		[DataRow(0)]
+		[DataRow(-60)]
+		public void Stop_PreRollStopStartedNoLaterThanEnd_DoesNotCorrectOrReadMore(int offsetInSeconds)
+		{
+			var readsWithoutStop = SynchronizeValidEnd(offsetInSeconds, LiveStopOrderCorrection.None);
+			var readsWithStop = SynchronizeValidEnd(offsetInSeconds, LiveStopOrderCorrection.PostRollStartAndStop);
+
+			Assert.IsTrue(readsWithoutStop > 0);
+			Assert.AreEqual(readsWithoutStop, readsWithStop, "Expected a stop with a valid order not to read MediaOps Live again.");
+		}
+
+		private static int SynchronizeValidEnd(int offsetInSeconds, LiveStopOrderCorrection stopOrderCorrection)
+		{
+			var setup = CreateSetup(out var planConnection);
+			var runningJob = CreateRunningJob(setup, hasPostRoll: false);
+			var currentTime = DateTimeOffset.UtcNow;
+			var preRollStop = GetStoredEvents(setup, runningJob)[LiveEnums.EventType.PrerollStop];
+			SetOrchestrationEventActualStartTime(setup, preRollStop.ID, TruncateToSecond(currentTime).AddSeconds(offsetInSeconds));
+			runningJob.End = currentTime;
+			runningJob.PostRollEnd = currentTime;
+
+			var liveReads = 0;
+			planConnection.FailNextMessageWhen = message =>
+			{
+				if (message is ManagerStoreReadRequest<DomInstance> { ModuleId: OrchestrationModuleId }
+					or ManagerStoreStartPagingRequest<DomInstance> { ModuleId: OrchestrationModuleId })
+				{
+					liveReads++;
+				}
+
+				return false;
+			};
+
+			SynchronizeWithLive(setup, runningJob, currentTime, stopOrderCorrection);
+			planConnection.FailNextMessageWhen = null;
+
+			var events = GetStoredEvents(setup, runningJob);
+			AssertTriggeredOnce(setup, events[LiveEnums.EventType.PostrollStart], TruncateToSecond(currentTime));
+			AssertTriggeredOnce(setup, events[LiveEnums.EventType.PostrollStop], TruncateToSecond(currentTime));
+			Assert.IsFalse(setup.Logger.Informations.Any(x => x.Contains("Moved the orchestration events")));
+
+			return liveReads;
+		}
+
+		[TestMethod]
+		public void SynchronizeRunningJob_NotStopped_DoesNotCorrectInvalidOrder()
+		{
+			var setup = CreateSetup();
+			var runningJob = CreateRunningJob(setup, hasPostRoll: false);
+			var before = GetStoredEvents(setup, runningJob);
+			var actualStart = TruncateToSecond(DateTimeOffset.UtcNow);
+			var currentTime = actualStart.AddSeconds(-1);
+			StartPreRollStop(setup, runningJob, actualStart);
+			runningJob.End = currentTime;
+			runningJob.PostRollEnd = currentTime;
+
+			var exception = Assert.ThrowsException<InvalidOperationException>(
+				() => SynchronizeWithLive(setup, runningJob, currentTime, LiveStopOrderCorrection.None));
+
+			StringAssert.Contains(exception.Message, "PostrollStart can not be scheduled before an event of type PrerollStop");
+			AssertEndEventsUnchanged(setup, runningJob, before);
+		}
+
+		[TestMethod]
 		public void TransitionToRunning_DoesNotReExecuteEventsThatWereAlreadyHandedOff()
 		{
 			var setup = CreateSetup();
@@ -2292,6 +2658,8 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 		{
 			public List<string> Errors { get; } = new List<string>();
 
+			public List<string> Informations { get; } = new List<string>();
+
 			public void Debug(object callerInstance, string message, object[]? args = null, string methodName = "")
 			{
 			}
@@ -2312,6 +2680,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 
 			public void Information(object callerInstance, string message, object[]? args = null, string methodName = "")
 			{
+				Informations.Add(message);
 			}
 
 			public void Information(string message)
