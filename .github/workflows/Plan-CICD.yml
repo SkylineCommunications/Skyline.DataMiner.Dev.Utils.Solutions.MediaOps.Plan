@@ -238,7 +238,7 @@ jobs:
         run: dotnet consolidate -s 'MediaOps Plan.slnx'
 
   qaops_integration_tests:
-    name: QAOps Integration Tests
+    name: QAOps Integration Tests (${{ needs.tag_branch_validation.outputs.regression_environment }})
     if: >-
       ${{ !cancelled() && needs.unit_tests.result == 'success' &&
           needs.tag_branch_validation.outputs.integration_required == 'true' &&
@@ -396,7 +396,7 @@ jobs:
           retention-days: 14
 
   legacy_integration_tests:
-    name: Legacy Integration Tests
+    name: Legacy Integration Tests (${{ needs.tag_branch_validation.outputs.regression_environment }})
     needs: [unit_tests, tag_branch_validation]
     if: >-
       ${{ !cancelled() && needs.unit_tests.result == 'success' &&

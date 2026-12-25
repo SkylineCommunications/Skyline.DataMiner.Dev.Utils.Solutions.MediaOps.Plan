@@ -12,6 +12,9 @@ import weekly_regression as weekly
 SHA = 'a' * 40
 TARGET = 'MediaOps RT'
 RC = 'MediaOps RC'
+QAOPS_JOB = f'QAOps Integration Tests ({TARGET})'
+LEGACY_JOB = f'Legacy Integration Tests ({TARGET})'
+LEGACY_DEPLOY_JOB = f'{LEGACY_JOB} / Deploy to {TARGET}'
 REPO_ENV = {'GITHUB_SERVER_URL': 'https://github.com', 'GITHUB_REPOSITORY': 'owner/plan'}
 
 
@@ -148,7 +151,7 @@ class DispatchTests(unittest.TestCase):
 class RegressionResultTests(unittest.TestCase):
     def test_green_child_requires_matching_source_backend_target_and_executed_gate(self):
         record = gate('qaops', 'success')
-        jobs = [job('QAOps Integration Tests', 'success')]
+        jobs = [job(QAOPS_JOB, 'success')]
         self.assertEqual(weekly.classify('success', record, jobs, TARGET, 'qaops', SHA), 'passed')
         for change in ({'sha': 'b' * 40}, {'target': RC}, {'backend': 'legacy'},
                        {'gate': 'skipped'}, {'qaops': 'skipped'}, {'legacy': 'success'}):
@@ -178,17 +181,17 @@ class RegressionResultTests(unittest.TestCase):
 
     def test_qaops_retries_only_a_confirmed_terminal_test_failure(self):
         record = gate('qaops', 'failure')
-        jobs = [job('QAOps Integration Tests', 'failure')]
+        jobs = [job(QAOPS_JOB, 'failure')]
         self.assertEqual(weekly.classify('failure', record, jobs, TARGET, 'qaops', SHA), 'incomplete')
         record['qaops_test_failure'] = True
         self.assertEqual(weekly.classify('failure', record, jobs, TARGET, 'qaops', SHA), 'failed')
         self.assertEqual(weekly.classify('cancelled', record, jobs, TARGET, 'qaops', SHA), 'incomplete')
 
     def test_failed_legacy_suite_requires_deployment_and_trx_evidence(self):
-        deploy = job(f'Legacy Integration Tests / Deploy to {TARGET}', 'success')
-        suite = job('Legacy Integration Tests / Integration Test', 'failure',
+        deploy = job(LEGACY_DEPLOY_JOB, 'success')
+        suite = job(f'{LEGACY_JOB} / Integration Test', 'failure',
                     ('Run Integration Tests', 'failure'), ('Confirm failed regression tests in TRX', 'success'))
-        jobs = [job('QAOps Integration Tests', 'skipped'), deploy, suite]
+        jobs = [job(QAOPS_JOB, 'skipped'), deploy, suite]
         record = gate('legacy', 'failure')
         self.assertEqual(weekly.classify('failure', record, jobs, TARGET, 'legacy', SHA), 'failed')
         self.assertEqual(weekly.classify('failure', record, jobs + [job('Unit Tests', 'timed_out')],
@@ -200,15 +203,15 @@ class RegressionResultTests(unittest.TestCase):
         self.assertEqual(weekly.classify('failure', record, jobs, TARGET, 'legacy', SHA), 'incomplete')
 
     def test_failed_prerequisite_does_not_retry_the_regression(self):
-        jobs = [job('QAOps Integration Tests', 'skipped'), job('Legacy Integration Tests', 'skipped')]
+        jobs = [job(QAOPS_JOB, 'skipped'), job(LEGACY_JOB, 'skipped')]
         self.assertEqual(weekly.classify('failure', {}, jobs, TARGET, 'legacy', SHA), 'incomplete')
 
     def test_skipped_or_failed_volatile_deployment_is_incomplete(self):
         for step_outcome in ('skipped', 'failure'):
             with self.subTest(step_outcome=step_outcome):
-                deploy = job(f'Legacy Integration Tests / Deploy to {TARGET}', 'failure',
+                deploy = job(LEGACY_DEPLOY_JOB, 'failure',
                              ('Volatile upload and deploy regression package', step_outcome))
-                jobs = [job('QAOps Integration Tests', 'skipped'), deploy]
+                jobs = [job(QAOPS_JOB, 'skipped'), deploy]
                 self.assertEqual(weekly.classify('failure', gate('legacy', 'failure'), jobs, TARGET, 'legacy', SHA),
                                  'incomplete')
 
@@ -221,7 +224,7 @@ class RetryTests(unittest.TestCase):
     def test_full_rerun_of_only_this_child_waits_past_stale_attempt_one(self, api, record, sleep):
         first = {'status': 'completed', 'run_attempt': 1, 'conclusion': 'failure'}
         retry = {'status': 'completed', 'run_attempt': 2, 'conclusion': 'success'}
-        jobs = [job('Integration Tests', 'success', attempt=2), job(f'Legacy Integration Tests / Deploy to {TARGET}', 'success', attempt=2)]
+        jobs = [job('Integration Tests', 'success', attempt=2), job(LEGACY_DEPLOY_JOB, 'success', attempt=2)]
         api.side_effect = [first, None, first, retry, [{'jobs': jobs}]]
         self.assertEqual(weekly.observe(123, 2, TARGET, 'legacy', SHA), 'passed')
         path = 'actions/runs/123'
@@ -234,15 +237,15 @@ class RetryTests(unittest.TestCase):
     @patch.object(weekly, 'api')
     def test_partial_rerun_cannot_pass_with_an_earlier_deployment(self, api, record):
         retry = {'status': 'completed', 'run_attempt': 2, 'conclusion': 'success'}
-        jobs = [job('Integration Tests', 'success', attempt=2), job(f'Legacy Integration Tests / Deploy to {TARGET}', 'success', attempt=1)]
+        jobs = [job('Integration Tests', 'success', attempt=2), job(LEGACY_DEPLOY_JOB, 'success', attempt=1)]
         api.side_effect = [retry, retry, [{'jobs': jobs}]]
         self.assertEqual(weekly.observe(123, 2, TARGET, 'legacy', SHA), 'incomplete')
 
     @patch.object(weekly, 'gate_record', side_effect=RuntimeError('missing artifact'))
     @patch.object(weekly, 'api')
     def test_missing_gate_evidence_leaves_the_attempt_incomplete(self, api, record):
-        jobs = [job('Integration Tests', 'failure'), job('QAOps Integration Tests', 'skipped'),
-                job(f'Legacy Integration Tests / Deploy to {TARGET}', 'success')]
+        jobs = [job('Integration Tests', 'failure'), job(QAOPS_JOB, 'skipped'),
+                job(LEGACY_DEPLOY_JOB, 'success')]
         api.side_effect = [{'status': 'completed', 'run_attempt': 1, 'conclusion': 'failure'}, [{'jobs': jobs}]]
         self.assertEqual(weekly.observe(123, 1, TARGET, 'legacy', SHA), 'incomplete')
 
@@ -258,7 +261,7 @@ class RetryTests(unittest.TestCase):
     def test_lost_rerun_response_is_reconciled_without_replaying_the_post(self, api, record):
         first = {'status': 'completed', 'run_attempt': 1, 'conclusion': 'failure'}
         retry = {'status': 'completed', 'run_attempt': 2, 'conclusion': 'success'}
-        jobs = [job('Integration Tests', 'success', attempt=2), job('QAOps Integration Tests', 'success', attempt=2)]
+        jobs = [job('Integration Tests', 'success', attempt=2), job(QAOPS_JOB, 'success', attempt=2)]
         api.side_effect = [first, RuntimeError('response lost'), retry, retry, [{'jobs': jobs}]]
         self.assertEqual(weekly.observe(123, 2, TARGET, 'qaops', SHA), 'passed')
         posts = [request for request in api.call_args_list if 'post' in request.kwargs]
