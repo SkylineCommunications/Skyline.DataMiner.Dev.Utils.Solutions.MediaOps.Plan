@@ -1,5 +1,6 @@
 namespace DevPack.ScaleTests.Reporting
 {
+	using System.Globalization;
 	using System.IO.Compression;
 	using System.Reflection;
 	using System.Text.RegularExpressions;
@@ -11,7 +12,7 @@ namespace DevPack.ScaleTests.Reporting
 	using Newtonsoft.Json.Serialization;
 
 	/// <summary>
-	/// Packages the latest run and an offline copy of its report for manual download.
+	/// Packages a run's metrics and offline reports for manual download.
 	/// </summary>
 	internal static class BundleWriter
 	{
@@ -40,10 +41,11 @@ namespace DevPack.ScaleTests.Reporting
 				StringEscapeHandling = StringEscapeHandling.EscapeHtml,
 			});
 
-			string path = Path.Combine(OutputDirectory, "latest.zip");
+			string metricsName = MetricsFileName(run.Environment, run.CommitSha, startedUtc);
+			string path = Path.Combine(OutputDirectory, Path.ChangeExtension(metricsName, ".zip"));
 
-			using var archive = new ZipArchive(File.Create(path), ZipArchiveMode.Create);
-			Write(archive, MetricsFileName(run.Environment, run.CommitSha, startedUtc), json);
+			using var archive = new ZipArchive(File.Open(path, FileMode.CreateNew), ZipArchiveMode.Create);
+			Write(archive, metricsName, json);
 			Write(archive, "report.html", ReadTemplate("report.html").Replace("<!--RUN-->", json));
 			Write(archive, "trends.html", ReadTemplate("trends.html"));
 
@@ -58,13 +60,14 @@ namespace DevPack.ScaleTests.Reporting
 
 		private static string MetricsFileName(string? environment, string? commitSha, DateTime startedUtc)
 		{
+			string timestamp = startedUtc.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
 			if (environment == null || commitSha == null)
 			{
-				return "run.json";
+				return $"run_{timestamp}.json";
 			}
 
 			string name = Regex.Replace(environment, @"[^\p{L}\p{N}._-]+", "-");
-			return $"{name}_{commitSha.Substring(0, 8)}_{startedUtc:yyyyMMdd-HHmmss}.json";
+			return $"{name}_{commitSha.Substring(0, 8)}_{timestamp}.json";
 		}
 
 		private static string ReadTemplate(string name)

@@ -73,7 +73,7 @@
     <header>
         <div>
             <h1>MediaOps Performance Metrics</h1>
-            <p id="run" role="status">Extract the metrics JSON file from latest.zip, then select it here.</p>
+            <p id="run" role="status">Extract the metrics JSON file from the run ZIP, then select it here.</p>
         </div>
         <button id="open" type="button" hidden>Load metrics file</button>
         <input id="file" type="file" accept=".json,application/json" hidden>
@@ -413,7 +413,7 @@
             try {
                 render(JSON.parse(await selected.text()));
             } catch {
-                runInfo.textContent = 'Could not read this report. Choose the metrics JSON file from the extracted latest.zip.';
+                runInfo.textContent = 'Could not read this report. Choose the metrics JSON file from the run ZIP.';
             }
         }
 
