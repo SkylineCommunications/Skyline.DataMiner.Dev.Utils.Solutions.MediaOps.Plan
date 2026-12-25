@@ -1,6 +1,8 @@
 name: Plan Scale
 
 on:
+  schedule:
+    - cron: '0 22 * * *'
   workflow_dispatch:
     inputs:
       target_env:
@@ -8,11 +10,80 @@ on:
         type: environment
         required: true
         default: MediaOps RT
+      use_custom_scale:
+        description: Use custom scale
+        type: boolean
+        default: false
 
-permissions: {}
+permissions:
+  contents: read
+  packages: read
 
 jobs:
-  placeholder:
-    runs-on: ubuntu-latest
+  scale:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target_env: >-
+          ${{ fromJSON(github.event_name == 'schedule' && '["MediaOps RC", "MediaOps RT"]' ||
+              format('[{0}]', toJSON(inputs.target_env))) }}
+    # RC runs can overlap. Other targets share a lock with Plan CICD.
+    concurrency:
+      group: >-
+        ${{ matrix.target_env == 'MediaOps RC' && format('mediaops-rc-run-{0}', github.run_id) ||
+            matrix.target_env == 'MediaOps RT' && 'mediaops-rt-regression' ||
+            format('mediaops-regression-{0}', matrix.target_env) }}
+      cancel-in-progress: false
+      queue: max
+    environment: ${{ matrix.target_env }}
+    env:
+      PACKAGE_VERSION: ${{ format('0.{0}.{1}', github.run_number, github.run_attempt) }}
     steps:
-      - run: echo "Select the branch with the Plan Scale benchmark to run it."
+      - uses: actions/checkout@v7
+        id: checkout
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'scale_testing' || github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+          source-url: https://nuget.pkg.github.com/SkylineCommunications/index.json
+        env:
+          NUGET_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install QAOps CLI
+        run: dotnet tool install --global Skyline.DataMiner.QAOps --version 3.0.6
+
+      - name: Build scale package
+        env:
+          SCALE_ENVIRONMENT: ${{ matrix.target_env }}
+          SCALE_COMMIT_SHA: ${{ steps.checkout.outputs.commit }}
+          USE_CUSTOM_SCALE: ${{ inputs.use_custom_scale || false }}
+          SCALE_RESOURCES: ${{ vars.SCALE_RESOURCES }}
+          SCALE_POOLS: ${{ vars.SCALE_POOLS }}
+          SCALE_WORKFLOWS: ${{ vars.SCALE_WORKFLOWS }}
+          SCALE_JOBS: ${{ vars.SCALE_JOBS }}
+          SCALE_CAPABILITIES: ${{ vars.SCALE_CAPABILITIES }}
+          SCALE_CAPACITIES: ${{ vars.SCALE_CAPACITIES }}
+          SCALE_NODE_COUNTS: ${{ vars.SCALE_NODE_COUNTS }}
+          skyline__sdk__dataminertoken: ${{ secrets.SKYLINE__SDK__DATAMINERTOKEN }}
+        run: >-
+          dotnet build Scale/QAOpsScalePackage/QAOpsScalePackage.csproj -c Release
+          -p:Version=$env:PACKAGE_VERSION -p:DefineConstants=CI -p:GenerateDataMinerPackage=true
+
+      - name: Run scale benchmark
+        timeout-minutes: 360
+        env:
+          QAOPS_TOKEN: ${{ secrets.QAOPS_TOKEN }}
+          QAOPS_TEST_SUITE_ID: ${{ vars.QAOPS_TEST_SUITE_ID }}
+          QAOPS_CONFIGURATION_ID: ${{ vars.QAOPS_CONFIGURATION_ID }}
+        run: |
+          $package = "Scale/QAOpsScalePackage/bin/Release/net48/DataMinerBuild/QAOpsScalePackage.$env:PACKAGE_VERSION.dmtest"
+          dataminer-qaops test-run-and-wait `
+            --testsuite-id $env:QAOPS_TEST_SUITE_ID `
+            --configuration-id $env:QAOPS_CONFIGURATION_ID `
+            --test-packages $package `
+            -tags "plan-scale-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT-${{ strategy.job-index }}" `
+            --result-filepath "$env:RUNNER_TEMP/qaops-results.json"
