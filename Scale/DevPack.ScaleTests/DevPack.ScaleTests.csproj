@@ -1,0 +1,52 @@
+<Project Sdk="MSTest.Sdk/3.6.4">
+	<PropertyGroup>
+		<TargetFramework>net48</TargetFramework>
+		<LangVersion>latest</LangVersion>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<UseVSTest>true</UseVSTest>
+		<AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+		<GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
+		<IsPackable>false</IsPackable>
+		<UserSecretsId>5662deb6-65d1-4789-a9d9-bef720496257</UserSecretsId>
+	</PropertyGroup>
+	<ItemGroup>
+		<EmbeddedResource Include="Reporting\report.html" />
+		<EmbeddedResource Include="Reporting\trends.html" />
+		<Reference Include="System.IO.Compression" />
+		<PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" />
+		<PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" />
+		<PackageReference Include="Newtonsoft.Json" />
+		<PackageReference Include="Skyline.DataMiner.CICD.Tools.WinEncryptedKeys.Lib" />
+		<PackageReference Include="Skyline.DataMiner.Dev.Common" />
+		<PackageReference Include="Skyline.DataMiner.Utils.PerformanceAnalyzer" />
+	</ItemGroup>
+	<!-- QAOps runs the packaged assembly on a different machine from the GitHub runner. -->
+	<ItemGroup Condition="'$(SCALE_ENVIRONMENT)' != '' And '$(SCALE_COMMIT_SHA)' != ''">
+		<AssemblyMetadata Include="ScaleEnvironment" Value="$(SCALE_ENVIRONMENT)" />
+		<AssemblyMetadata Include="CommitSha" Value="$(SCALE_COMMIT_SHA)" />
+	</ItemGroup>
+	<ItemGroup Condition="'$(USE_CUSTOM_SCALE)' == 'true'">
+		<AssemblyMetadata Include="USE_CUSTOM_SCALE" Value="true" />
+		<AssemblyMetadata Include="SCALE_RESOURCES" Value="$(SCALE_RESOURCES)" />
+		<AssemblyMetadata Include="SCALE_POOLS" Value="$(SCALE_POOLS)" />
+		<AssemblyMetadata Include="SCALE_WORKFLOWS" Value="$(SCALE_WORKFLOWS)" />
+		<AssemblyMetadata Include="SCALE_JOBS" Value="$(SCALE_JOBS)" />
+		<AssemblyMetadata Include="SCALE_CAPABILITIES" Value="$(SCALE_CAPABILITIES)" />
+		<AssemblyMetadata Include="SCALE_CAPACITIES" Value="$(SCALE_CAPACITIES)" />
+		<AssemblyMetadata Include="SCALE_NODE_COUNTS" Value="$(SCALE_NODE_COUNTS)" />
+	</ItemGroup>
+	<ItemGroup>
+	  <ProjectReference Include="..\..\DevPack\Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.csproj" />
+	</ItemGroup>
+	<Target Name="CopyScaleTests" AfterTargets="Build">
+		<PropertyGroup>
+			<ScaleOutput>..\QAOpsScalePackage\TestPackageContent\TestHarvesting\postbuild.generated\$(MSBuildProjectName)\</ScaleOutput>
+		</PropertyGroup>
+		<ItemGroup>
+			<ScaleFiles Include="$(OutputPath)**\*" Exclude="$(OutputPath)TestResults\**;$(OutputPath)**\*.trx;$(OutputPath)**\*.log" />
+		</ItemGroup>
+		<RemoveDir Directories="$(ScaleOutput)" />
+		<Copy SourceFiles="@(ScaleFiles)" DestinationFiles="@(ScaleFiles->'$(ScaleOutput)%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+	</Target>
+</Project>

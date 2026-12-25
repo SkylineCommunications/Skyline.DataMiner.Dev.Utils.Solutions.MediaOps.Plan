@@ -13,6 +13,10 @@
     <Project Path="QAOpsPackage/QAOpsPackage.csproj">
       <BuildDependency Project="DevPack.Tests/Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Tests.csproj" />
     </Project>
+    <Project Path="Scale/DevPack.ScaleTests/DevPack.ScaleTests.csproj" />
+    <Project Path="Scale/QAOpsScalePackage/QAOpsScalePackage.csproj">
+      <BuildDependency Project="Scale/DevPack.ScaleTests/DevPack.ScaleTests.csproj" />
+    </Project>
   </Folder>
   <Project Path="DevPack.Automation/Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.Automation.csproj" />
   <Project Path="DevPack.GQI/Skyline.DataMiner.Dev.Utils.Solutions.MediaOps.Plan.GQI.csproj" />

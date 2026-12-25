@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>MediaOps Performance Metrics</title>
+    <style>
+        body { margin: 2rem auto; padding: 0 1rem; max-width: 74rem; color: #203247; font: 15px/1.5 system-ui, sans-serif; }
+        header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .8rem 1.5rem; }
+        h1 { margin: 0; font-size: 1.85rem; }
+        #run { margin: .4rem 0; }
+        #open { padding: .45rem .7rem; border: 2px solid #2064ac; border-radius: .35rem; color: white; background: #2064ac; font: inherit; font-weight: 600; cursor: pointer; }
+        #open:hover { background: #174e88; }
+        p { margin-top: .3rem; color: #475970; }
+        h2 { margin: 1.4rem 0 .6rem; font-size: 1.15rem; font-weight: 650; }
+        h3 { font-size: 1rem; margin-bottom: .4rem; }
+        label { font-weight: 600; }
+        select { min-width: 10rem; margin: 0 0 .6rem .4rem; padding: .35rem .5rem; border: 2px solid #3474c4; border-radius: .3rem; background: white; color: inherit; font: inherit; cursor: pointer; }
+        select:hover { border-color: #075994; background: #f1f7fc; }
+        .scroll { overflow: auto; max-height: 32rem; }
+        table { width: 100%; border-spacing: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        td, th { padding: .4rem .65rem; border-bottom: 1px solid #dce3eb; }
+        th { position: sticky; top: 0; padding: 0; background: #e9f1f9; }
+        th button { width: 100%; padding: .4rem .65rem; border: 0; background: transparent; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
+        th button:hover, th[aria-sort] { background: #d7e9f8; color: #075994; }
+        button:focus-visible, select:focus-visible { outline: 2px solid #075994; outline-offset: -2px; }
+        #open:focus-visible, select:focus-visible { outline-offset: 2px; }
+        th button::after { content: '↕'; margin-left: .35em; color: #60778d; }
+        th[aria-sort="ascending"] button::after { content: '↑'; color: inherit; }
+        th[aria-sort="descending"] button::after { content: '↓'; color: inherit; }
+        td:first-child, th:first-child { text-align: left; }
+        tr:hover { background: #f1f7fc; }
+        tfoot { font-weight: 650; background: #f1f7fc; }
+        td.link { padding: 0; background: #edf5fc; cursor: pointer; }
+        td.link:is(:hover, :focus-within), #calls tbody tr:hover td.link { background: #d7e9f8; }
+        td button { width: 100%; padding: .4rem .65rem; border: 0; background: transparent; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
+        #measured td, #booking td { white-space: normal; }
+        #calls tbody tr { cursor: pointer; }
+        #calls td:last-child { color: #a43119; white-space: normal; text-align: left; }
+        dialog { width: min(42rem, 88vw); padding: 1.25rem; border: 0; border-radius: .65rem; color: inherit; overflow-wrap: anywhere; }
+        dialog::backdrop { background: #10273d88; }
+        dialog h2 { margin-top: 0; }
+        dialog form { float: right; margin-left: 1rem; }
+        dialog form button { padding: .35rem .8rem; border: 1px solid #b5cadc; border-radius: .3rem; background: #e9f1f9; color: #075994; font: inherit; cursor: pointer; }
+        #call-details { width: min(66rem, 88vw); }
+        .call-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr)); gap: 1.25rem; }
+        .call-value { white-space: pre-wrap; }
+        #example-json { max-height: 60vh; margin-bottom: 0; padding: .75rem; overflow: auto; background: #f1f7fc; white-space: pre-wrap; }
+        @media (max-width: 32rem) {
+            body { margin: 1rem auto; }
+            h1 { font-size: 1.5rem; }
+        }
+        @media (max-width: 30rem) {
+            dialog { box-sizing: border-box; width: calc(100% - 1rem); padding: .75rem; }
+            #sample-processes { font-size: .8125rem; }
+            #sample-processes td, #sample-processes th button { padding: .4rem .25rem; }
+        }
+        #call-error { color: #a43119; white-space: pre-wrap; }
+        dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .6rem; }
+        dt { font-size: .85rem; color: #475970; }
+        dd { margin: 0; font-weight: 600; }
+        figure { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr)); column-gap: 2rem; margin: 1rem 0; font-size: .875rem; font-variant-numeric: tabular-nums; }
+        figcaption { grid-column: 1 / -1; margin-bottom: .5rem; color: #475970; }
+        .operation { padding: .4rem 0; border-top: 1px solid #dce3eb; overflow-wrap: anywhere; }
+        .operation > div { display: grid; grid-template-columns: 4rem minmax(0, 1fr) minmax(6rem, max-content); column-gap: .4rem; align-items: center; font-size: .8125rem; line-height: 1.35; color: #475970; }
+        .bar { display: contents; }
+        [data-load="Low"] { --load-color: #087e80; }
+        [data-load="Medium"] { --load-color: #3474c4; }
+        [data-load="High"] { --load-color: #cf6a24; }
+        [data-load="Custom"] { --load-color: #8152aa; }
+        .fill { height: .65rem; border-radius: 0 3px 3px 0; background: var(--load-color); }
+        #levels td:first-child::before { content: ''; display: inline-block; width: .7rem; height: .7rem; margin-right: .45rem; border-radius: 2px; background: var(--load-color); }
+        .bar span:last-child { text-align: right; color: #203247; }
+    </style>
+</head>
+<body>
+    <header>
+        <div>
+            <h1>MediaOps Performance Metrics</h1>
+            <p id="run" role="status">Extract the metrics JSON file from the run ZIP, then select it here.</p>
+        </div>
+        <button id="open" type="button" hidden>Load metrics file</button>
+        <input id="file" type="file" accept=".json,application/json" hidden>
+    </header>
+    <main hidden>
+        <h2>Workload</h2>
+        <p>Select an object count to see a randomly selected example from that load.</p>
+        <div class="scroll"><table id="levels"></table></div>
+        <h2>Full booking</h2>
+        <p>From resource selection through confirmation and readback. Excludes the batch read and job deletion.</p>
+        <label for="statistic">Statistic for both charts</label>
+        <select id="statistic" aria-controls="booking-chart measured-chart">
+            <option value="min">Min</option>
+            <option value="average">Average</option>
+            <option value="median">Median</option>
+            <option value="p95" selected>P95</option>
+            <option value="max">Max</option>
+            <option value="failurePercent">Failure rate</option>
+        </select>
+        <figure id="booking-chart"></figure>
+        <div class="scroll"><table id="booking" aria-label="Full booking statistics"></table></div>
+        <h2>Measured calls</h2>
+        <p>Latency includes successful calls only. Failure rates include every attempted call. Select Min or Max to inspect the call and the nearest system sample.</p>
+        <figure id="measured-chart"></figure>
+        <label for="measured-load">Load</label>
+        <select id="measured-load" aria-label="Load for measured calls" aria-controls="measured"></select>
+        <div class="scroll"><table id="measured" aria-label="Measured API calls" hidden></table></div>
+        <h2>Stage durations</h2>
+        <p>Measurement includes the time between calls.</p>
+        <div class="scroll"><table id="durations"></table></div>
+        <h2>Individual calls</h2>
+        <p>Select a call to see its input, output, and the machine and process readings nearest to its start.</p>
+        <label for="calls-load">Load</label>
+        <select id="calls-load" aria-label="Load for individual calls" aria-controls="calls"></select>
+        <div class="scroll"><table id="calls" aria-label="Individual calls" hidden></table></div>
+    </main>
+    <dialog id="call-details" aria-labelledby="call-title">
+        <form method="dialog"><button autofocus>Close</button></form>
+        <h2 id="call-title"></h2>
+        <p id="call-info"></p>
+        <p id="call-error"></p>
+        <div class="call-columns">
+            <div>
+                <h3>Input</h3>
+                <p class="call-value" id="call-input"></p>
+                <h3>Output</h3>
+                <p class="call-value" id="call-output"></p>
+            </div>
+            <div>
+                <h3>Nearest machine sample</h3>
+                <p id="sample-time"></p>
+                <div id="readings">
+                    <dl>
+                        <div><dt>Machine CPU</dt><dd id="cpu"></dd></div>
+                        <div><dt>Free memory</dt><dd id="memory"></dd></div>
+                        <div><dt>Disk read</dt><dd id="read"></dd></div>
+                        <div><dt>Disk write</dt><dd id="write"></dd></div>
+                    </dl>
+                    <h3>Processes at this sample</h3>
+                    <div class="scroll"><table id="sample-processes"></table></div>
+                </div>
+            </div>
+        </div>
+    </dialog>
+    <dialog id="workload-example" aria-labelledby="example-title">
+        <form method="dialog"><button autofocus>Close</button></form>
+        <h2 id="example-title"></h2>
+        <pre id="example-json" tabindex="0" aria-label="Example JSON"></pre>
+    </dialog>
+    <script id="data" type="application/json"><!--RUN--></script>
+    <script>
+        const openButton = document.getElementById('open');
+        const file = document.getElementById('file');
+        const runInfo = document.getElementById('run');
+        const statistic = document.getElementById('statistic');
+        const dialog = document.getElementById('call-details');
+        const mib = 1024 * 1024;
+        const textOrder = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+        const stageNumber = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
+        const formats = {
+            Setup: stageDuration, Measurement: stageDuration, Cleanup: stageDuration, Total: stageDuration,
+            Min: callDuration, Average: callDuration, Median: callDuration, P95: callDuration, Max: callDuration,
+            Duration: callDuration, 'Failed %': n => n?.toFixed(2), 'CPU %': n => n?.toFixed(2), 'Private MiB': n => n?.toFixed(1)
+        };
+
+        function stageDuration(ms) {
+            if (ms >= 3600000) {
+                return `${stageNumber.format(ms / 3600000)} h`;
+            }
+            if (ms >= 60000) {
+                return `${stageNumber.format(ms / 60000)} m`;
+            }
+            if (ms >= 1000) {
+                return `${stageNumber.format(ms / 1000)} s`;
+            }
+
+            return `${stageNumber.format(ms)} ms`;
+        }
+
+        function callDuration(ms, digits = 3) {
+            if (ms == null) {
+                return '–';
+            }
+
+            const seconds = ms > 1000 ? ` (${(ms / 1000).toFixed(3)}\u00a0s)` : '';
+            return `${ms.toFixed(digits)}\u00a0ms${seconds}`;
+        }
+
+        function compare(a, b, direction, isUtc) {
+            const missingA = a == null || a === '';
+            const missingB = b == null || b === '';
+            if (missingA || missingB) {
+                return Number(missingA) - Number(missingB);
+            }
+
+            if (isUtc) {
+                // Compare ISO timestamps without losing sub-millisecond precision.
+                return direction * a.replace(/Z$/, '').localeCompare(b.replace(/Z$/, ''));
+            }
+
+            return direction * (typeof a === 'number' ? a - b : textOrder.compare(a, b));
+        }
+
+        function table(id, headers, rows, decorate) {
+            const element = document.getElementById(id);
+            element.replaceChildren();
+            const header = element.createTHead().insertRow();
+            const body = element.createTBody();
+            const entries = rows.map((values, index) => {
+                const row = body.insertRow();
+                for (const [column, value] of values.entries()) {
+                    const format = formats[headers[column]];
+                    row.insertCell().textContent = format?.(value) ?? value ?? '–';
+                }
+
+                decorate?.(row, index);
+                return { row, values };
+            });
+
+            for (const [column, label] of headers.entries()) {
+                const cell = document.createElement('th');
+                cell.scope = 'col';
+                const button = document.createElement('button');
+                button.textContent = label;
+                button.setAttribute('aria-label', label);
+                button.addEventListener('click', () => {
+                    const ascending = cell.getAttribute('aria-sort') !== 'ascending';
+                    header.querySelector('[aria-sort]')?.removeAttribute('aria-sort');
+                    cell.setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
+
+                    const direction = ascending ? 1 : -1;
+                    const isUtc = label.endsWith('UTC');
+                    entries.sort((a, b) => compare(a.values[column], b.values[column], direction, isUtc));
+                    body.replaceChildren(...entries.map(entry => entry.row));
+                });
+
+                cell.append(button);
+                header.append(cell);
+            }
+        }
+
+        function barChart(id, groups, levels) {
+            const metric = statistic.value;
+            const percent = metric === 'failurePercent';
+            const title = percent ? 'Failure rate (%)' : `${statistic.selectedOptions[0].text} latency`;
+            const chart = document.getElementById(id + '-chart');
+            const caption = document.createElement('figcaption');
+            caption.textContent = `${title}. Each operation has its own scale, from zero to its highest value across loads.`;
+            chart.replaceChildren(caption);
+
+            const operations = new Set(groups.map(group => group.operation));
+
+            for (const operation of operations) {
+                const summaries = groups.filter(s => s.operation === operation);
+                const maximum = Math.max(0, ...summaries.map(s => s[metric] ?? 0));
+                const group = document.createElement('div');
+                group.className = 'operation';
+                const label = document.createElement('strong');
+                label.textContent = operation;
+                const bars = document.createElement('div');
+
+                for (const level of levels) {
+                    const amount = summaries.find(s => s.level === level.name)?.[metric];
+                    const bar = document.createElement('div');
+                    bar.className = 'bar';
+                    bar.dataset.load = level.name;
+                    const fill = document.createElement('span');
+                    fill.className = 'fill';
+                    fill.style.width = maximum ? `${100 * (amount ?? 0) / maximum}%` : '0%';
+
+                    const value = document.createElement('span');
+                    value.textContent = percent && amount != null ? `${amount.toFixed(2)}%` : callDuration(amount);
+                    bar.append(level.name, fill, value);
+                    bars.append(bar);
+                }
+
+                group.append(label, bars);
+                chart.append(group);
+            }
+        }
+
+        function stageDurations(run) {
+            const stages = ['Setup', 'Measurement', 'Cleanup'];
+            const rows = run.levels.map(level => {
+                const durations = run.durations.filter(d => d.level === level.name);
+                const times = stages.map(stage => durations.find(d => d.stage === stage).milliseconds);
+                return [level.name, ...times, times.reduce((sum, value) => sum + value, 0)];
+            });
+
+            table('durations', ['Level', ...stages, 'Total'], rows);
+            const footer = document.getElementById('durations').createTFoot().insertRow();
+            footer.insertCell().textContent = 'All loads';
+            for (let i = 1; i < rows[0].length; i++) {
+                const sum = rows.reduce((total, row) => total + row[i], 0);
+                footer.insertCell().textContent = stageDuration(sum);
+            }
+        }
+
+        function utcTicks(utc) {
+            // Date.parse alone loses the fractional milliseconds of the Plan calls.
+            const [seconds, fraction = ''] = utc.replace(/Z$/, '').split('.');
+            return BigInt(Date.parse(seconds + 'Z')) * 10000n + BigInt(fraction.padEnd(7, '0'));
+        }
+
+        function showCall(attempt, samples) {
+            document.getElementById('call-title').textContent = attempt.operation;
+            document.getElementById('call-info').textContent =
+                `${attempt.level} · Round ${attempt.round} · ${callDuration(attempt.milliseconds, 4)} · ${attempt.startUtc}`;
+            document.getElementById('call-error').textContent = attempt.error ?? '';
+            document.getElementById('call-input').textContent = attempt.input;
+            document.getElementById('call-output').textContent = attempt.output;
+
+            const start = utcTicks(attempt.startUtc);
+            let nearest;
+            let offset = Infinity;
+            for (const sample of samples) {
+                const difference = Number(utcTicks(sample.utc) - start) / 10000;
+                if (Math.abs(difference) < Math.abs(offset)) {
+                    nearest = sample;
+                    offset = difference;
+                }
+            }
+
+            const sampleTime = document.getElementById('sample-time');
+            document.getElementById('readings').hidden = !nearest;
+            if (nearest) {
+                const delta = offset === 0 ? 'at call start' : `${Math.abs(offset).toFixed(4)} ms ${offset < 0 ? 'before' : 'after'} call start`;
+                sampleTime.textContent = `${nearest.utc} · ${delta} · ${nearest.stage}`;
+                document.getElementById('cpu').textContent = `${nearest.cpuPercent.toFixed(2)}%`;
+                document.getElementById('memory').textContent = `${nearest.availableMB} MiB`;
+                document.getElementById('read').textContent = `${(nearest.readBytesPerSecond / mib).toFixed(2)} MiB/s`;
+                document.getElementById('write').textContent = `${(nearest.writeBytesPerSecond / mib).toFixed(2)} MiB/s`;
+                table('sample-processes', ['Process', 'PID', 'CPU %', 'Private MiB'],
+                    nearest.processes.map(p => [p.processName, p.id, p.cpuPercent, p.privateMemorySize64 / mib]));
+            } else {
+                sampleTime.textContent = 'No system samples recorded.';
+            }
+
+            dialog.showModal();
+        }
+
+        function linkCell(cell, title, show, target = cell) {
+            const button = document.createElement('button');
+            button.textContent = cell.textContent;
+            button.title = title;
+            cell.className = 'link';
+            cell.replaceChildren(button);
+            target.addEventListener('click', show);
+        }
+
+        function linkCall(cell, attempt, samples, target = cell) {
+            linkCell(cell, `Inspect ${attempt.operation}, ${attempt.level} round ${attempt.round}`,
+                () => showCall(attempt, samples), target);
+        }
+
+        function showExample(title, example) {
+            document.getElementById('example-title').textContent = title;
+            document.getElementById('example-json').textContent = JSON.stringify(example, null, 2);
+            document.getElementById('workload-example').showModal();
+        }
+
+        function timings(run, id, groups) {
+            const booking = id === 'booking';
+            const headers = [booking ? 'Level' : 'Operation', 'Calls', 'Failed', 'Failed %', 'Min', 'Average', 'Median', 'P95', 'Max'];
+            const rows = groups.map(s => [booking ? s.level : s.operation, s.count, s.failures, s.failurePercent,
+                s.min, s.average, s.median, s.p95, s.max]);
+
+            table(id, headers, rows, (row, index) => {
+                const group = groups[index];
+                for (const label of ['Min', 'Max']) {
+                    const duration = group[label.toLowerCase()];
+                    if (duration == null) {
+                        continue;
+                    }
+
+                    // Attempts are recorded in round order. Match before rounding to keep the earliest tie.
+                    const call = run.attempts.find(a => a.level === group.level && a.operation === group.operation &&
+                        a.error == null && a.milliseconds === duration);
+                    linkCall(row.cells[headers.indexOf(label)], call, run.samples);
+                }
+            });
+        }
+
+        function loadSelector(id, levels, showTable) {
+            const select = document.getElementById(id + '-load');
+            const target = document.getElementById(id);
+            select.hidden = select.labels[0].hidden = levels.length === 1;
+            if (select.hidden) {
+                target.hidden = false;
+                showTable(levels[0].name);
+                return;
+            }
+
+            select.replaceChildren(new Option('Select load...', ''), ...levels.map(level => new Option(level.name, level.name)));
+            target.hidden = true;
+
+            select.onchange = () => {
+                target.hidden = !select.value;
+                if (select.value) {
+                    showTable(select.value);
+                }
+            };
+        }
+
+        function individualCalls(run, level) {
+            const attempts = run.attempts.filter(a => a.level === level);
+            const rows = attempts.map(a => [a.startUtc, a.level, a.round, a.operation, a.milliseconds, a.error ?? '']);
+            table('calls', ['Start UTC', 'Level', 'Round', 'Operation', 'Duration', 'Error'], rows,
+                (row, index) => linkCall(row.cells[3], attempts[index], run.samples, row));
+        }
+
+        function workload(run) {
+            const headers = ['Level', 'Resources', 'Pools', 'Workflows', 'Confirmed jobs', 'From workflows', 'Nodes per job / workflow', 'Capabilities', 'Capacities'];
+            const exampleTypes = { Resources: 'resources', Pools: 'pools', Workflows: 'workflows', 'Confirmed jobs': 'jobs', Capabilities: 'capabilities', Capacities: 'capacities' };
+            const rows = run.levels.map(l => [l.name, l.resources, l.pools, l.workflows, l.jobs, l.workflowJobs, l.nodeCounts.join(' / '), l.capabilities, l.capacities]);
+            table('levels', headers, rows, (row, index) => {
+                const level = run.levels[index].name;
+                row.dataset.load = level;
+                for (const [header, type] of Object.entries(exampleTypes)) {
+                    const example = run.examples[level][type];
+                    if (example) {
+                        const title = `${header} example · ${level}`;
+                        linkCell(row.cells[headers.indexOf(header)], title, () => showExample(title, example));
+                    }
+                }
+            });
+        }
+
+        function render(run) {
+            workload(run);
+
+            const bookings = run.summaries.filter(s => s.operation === 'Booking.Confirmed');
+            const api = run.summaries.filter(s => s.operation !== 'Booking.Confirmed');
+            const updateCharts = () => {
+                barChart('booking', bookings, run.levels);
+                barChart('measured', api, run.levels);
+            };
+            statistic.onchange = updateCharts;
+            updateCharts();
+
+            timings(run, 'booking', bookings);
+            loadSelector('measured', run.levels, level => timings(run, 'measured', api.filter(s => s.level === level)));
+
+            stageDurations(run);
+            loadSelector('calls', run.levels, level => individualCalls(run, level));
+
+            const source = run.environment && run.commitSha ? `${run.environment} · ${run.commitSha.slice(0, 8)} · ` : '';
+            runInfo.textContent = `${source}${run.machineName} · ${run.startedUtc} · ${run.roundsPerLevel} rounds per load`;
+            openButton.hidden = true;
+            document.querySelector('main').hidden = false;
+        }
+
+        async function openFile() {
+            const selected = file.files[0];
+            if (!selected) {
+                return;
+            }
+
+            try {
+                render(JSON.parse(await selected.text()));
+            } catch {
+                runInfo.textContent = 'Could not read this report. Choose the metrics JSON file from the run ZIP.';
+            }
+        }
+
+        const embedded = document.getElementById('data').textContent.trim();
+        if (embedded.startsWith('{')) {
+            render(JSON.parse(embedded));
+        } else {
+            openButton.hidden = false;
+            openButton.addEventListener('click', () => file.click());
+            file.addEventListener('change', openFile);
+        }
+    </script>
+</body>
+</html>

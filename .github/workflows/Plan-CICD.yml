@@ -238,7 +238,7 @@ jobs:
         run: dotnet consolidate -s 'MediaOps Plan.slnx'
 
   qaops_integration_tests:
-    name: QAOps Integration Tests
+    name: QAOps Integration Tests (${{ needs.tag_branch_validation.outputs.regression_environment }})
     if: >-
       ${{ !cancelled() && needs.unit_tests.result == 'success' &&
           needs.tag_branch_validation.outputs.integration_required == 'true' &&
@@ -248,12 +248,12 @@ jobs:
       contents: read
       packages: read
       pull-requests: read
-    # Hold the shared DMA for the entire QAOps job, not just deployment.
+    # RC runs can overlap. Other targets share a lock with Plan Scale.
     concurrency:
       group: >-
-        ${{ needs.tag_branch_validation.outputs.regression_environment == 'MediaOps RT' &&
-            'mediaops-rt-regression' || format('mediaops-regression-{0}',
-              needs.tag_branch_validation.outputs.regression_environment) }}
+        ${{ needs.tag_branch_validation.outputs.regression_environment == 'MediaOps RC' && format('mediaops-rc-run-{0}', github.run_id) ||
+            needs.tag_branch_validation.outputs.regression_environment == 'MediaOps RT' && 'mediaops-rt-regression' ||
+            format('mediaops-regression-{0}', needs.tag_branch_validation.outputs.regression_environment) }}
       cancel-in-progress: false
       queue: max
     environment: ${{ needs.tag_branch_validation.outputs.regression_environment }}
@@ -396,7 +396,7 @@ jobs:
           retention-days: 14
 
   legacy_integration_tests:
-    name: Legacy Integration Tests
+    name: Legacy Integration Tests (${{ needs.tag_branch_validation.outputs.regression_environment }})
     needs: [unit_tests, tag_branch_validation]
     if: >-
       ${{ !cancelled() && needs.unit_tests.result == 'success' &&
@@ -406,12 +406,12 @@ jobs:
       contents: read
       packages: read
       pull-requests: read
-    # Use the QAOps target lock for the entire called workflow, including the test job.
+    # Match the QAOps job's concurrency groups, including the RC exception.
     concurrency:
       group: >-
-        ${{ needs.tag_branch_validation.outputs.regression_environment == 'MediaOps RT' &&
-            'mediaops-rt-regression' || format('mediaops-regression-{0}',
-              needs.tag_branch_validation.outputs.regression_environment) }}
+        ${{ needs.tag_branch_validation.outputs.regression_environment == 'MediaOps RC' && format('mediaops-rc-run-{0}', github.run_id) ||
+            needs.tag_branch_validation.outputs.regression_environment == 'MediaOps RT' && 'mediaops-rt-regression' ||
+            format('mediaops-regression-{0}', needs.tag_branch_validation.outputs.regression_environment) }}
       cancel-in-progress: false
       queue: max
     uses: ./.github/workflows/Plan-Regression.yml

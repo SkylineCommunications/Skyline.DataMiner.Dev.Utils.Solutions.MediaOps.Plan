@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>MediaOps Performance Trends</title>
+    <style>
+        body { margin: 2rem auto; max-width: 74rem; padding: 0 1rem; color: #203247; font: 15px/1.5 system-ui, sans-serif; }
+        h1 { margin: 0; font-size: 1.85rem; }
+        h2 { margin: 1.2rem 0 .4rem; font-size: 1.1rem; }
+        p { margin: .4rem 0; color: #475970; }
+        header, .filters, #legend { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem 1.5rem; }
+        header { justify-content: space-between; }
+        button, select { padding: .45rem .7rem; border: 2px solid #3474c4; border-radius: .35rem; font: inherit; cursor: pointer; }
+        button { color: white; background: #2064ac; border-color: #2064ac; font-weight: 600; }
+        button:hover { background: #174e88; }
+        .filters { margin: 1.25rem 0; }
+        label { font-weight: 600; max-width: 100%; }
+        select { display: block; width: 100%; min-width: 9rem; margin-top: .25rem; color: inherit; background: white; font-weight: 400; }
+        select:hover { border-color: #075994; background: #f1f7fc; }
+        button:focus-visible, select:focus-visible { outline: 2px solid #075994; outline-offset: 2px; }
+        figure { margin: 0; border: 1px solid #dce3eb; border-radius: .5rem; padding: 1rem; }
+        figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .6rem; font-weight: 600; }
+        #legend, figure p { font-size: .875rem; }
+        #legend { gap: .4rem 1rem; }
+        .environment::before { content: ''; display: inline-block; width: .75rem; height: .75rem; border-radius: 50%; background: var(--color); margin-right: .4rem; }
+        .scroll { overflow-x: auto; }
+        .graph { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
+        svg { display: block; font-size: 13px; color: #475970; font-variant-numeric: tabular-nums; }
+        text { fill: currentColor; }
+        .commit { cursor: pointer; outline: none; }
+        .commit rect { fill: transparent; }
+        .commit.active rect { fill: #edf5fc; }
+        .commit.active text { font-weight: 700; fill: #075994; }
+        .commit:focus-visible rect { stroke: #075994; stroke-width: 2; }
+        code { font-size: .9rem; overflow-wrap: anywhere; }
+        table { width: 100%; border-spacing: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        th, td { padding: .45rem .65rem; border-bottom: 1px solid #dce3eb; }
+        thead { background: #e9f1f9; }
+        th:first-child, td.environment, .workload { text-align: left; }
+        td.workload { white-space: pre-line; font-size: .875rem; min-width: 20rem; }
+        td[rowspan] { font-weight: 600; }
+        @media (max-width: 32rem) {
+            body { margin: 1rem auto; }
+            h1 { font-size: 1.5rem; }
+            .filters { gap: .6rem; }
+            label { flex: 1; }
+            label:first-child { flex-basis: 100%; }
+            select { min-width: 7rem; }
+            figure { padding: .6rem; }
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <div>
+            <h1>MediaOps Performance Trends</h1>
+            <p>Extract the metrics JSON file from each run ZIP, then select the files together.</p>
+        </div>
+        <button id="open">Load metrics files</button>
+        <input id="files" type="file" multiple accept=".json,application/json" hidden>
+    </header>
+    <p id="status" role="status"></p>
+    <main hidden>
+        <div class="filters">
+            <label>Operation<select id="operation"></select></label>
+            <label>Load<select id="load"></select></label>
+            <label>Statistic<select id="statistic">
+                <option value="min">Min</option>
+                <option value="average">Average</option>
+                <option value="median">Median</option>
+                <option value="p95" selected>P95</option>
+                <option value="max">Max</option>
+                <option value="failurePercent">Failure rate</option>
+            </select></label>
+        </div>
+        <figure>
+            <figcaption><span id="axis"></span><span id="legend"></span></figcaption>
+            <div class="graph">
+                <svg id="scale" width="65" height="300" aria-hidden="true"></svg>
+                <div id="plot" class="scroll">
+                    <svg id="chart" height="300" aria-label="Performance by commit"></svg>
+                </div>
+            </div>
+            <p>Commits are ordered by first run. Each point is the median of the selected statistic across runs on that environment.</p>
+            <p>Hover, focus or tap a commit to inspect its runs. Missing durations are excluded.</p>
+        </figure>
+        <h2>Commit <code id="sha"></code></h2>
+        <div class="scroll">
+            <table aria-label="Individual runs for the selected commit">
+                <thead><tr><th>Environment</th><th>Median of runs</th><th>Run start (UTC)</th><th id="metric"></th><th>Calls</th><th id="failed">Failed %</th><th class="workload">Workload</th></tr></thead>
+                <tbody id="details"></tbody>
+            </table>
+        </div>
+    </main>
+    <script>
+        const files = document.getElementById('files');
+        const operation = document.getElementById('operation');
+        const load = document.getElementById('load');
+        const statistic = document.getElementById('statistic');
+        const scale = document.getElementById('scale');
+        const plot = document.getElementById('plot');
+        const chart = document.getElementById('chart');
+        const commits = new Map();
+        let environments = [];
+        let selected = 0;
+
+        function labelEnvironment(element, environment) {
+            element.className = 'environment';
+            element.style.setProperty('--color', environment.color);
+            element.textContent = environment.name;
+        }
+
+        async function readRun(file) {
+            // Leave the large raw calls and machine samples out of the trends view.
+            const { environment, commitSha, startedUtc, summaries, levels, roundsPerLevel } = JSON.parse(await file.text());
+            const identified = [environment, commitSha, startedUtc].every(field => typeof field === 'string' && field.length);
+            if (!identified || !Array.isArray(summaries) || !summaries.length) {
+                throw new Error('Missing environment, commit, timestamp or summaries.');
+            }
+
+            return { environment, commitSha, startedUtc, summaries, levels, roundsPerLevel };
+        }
+
+        function groupRuns(runs) {
+            // Insertion order gives every environment the same commit axis, including reruns.
+            runs.sort((a, b) => a.startedUtc.replace(/Z$/, '').localeCompare(b.startedUtc.replace(/Z$/, '')));
+            commits.clear();
+            for (const run of runs) {
+                if (!commits.has(run.commitSha)) {
+                    commits.set(run.commitSha, []);
+                }
+                commits.get(run.commitSha).push(run);
+            }
+
+            const names = [...new Set(runs.map(run => run.environment))].sort();
+            environments = names.map((name, index) => ({ name, color: `hsl(${212 + index * 137.5} 66% 39%)` }));
+        }
+
+        async function openFiles() {
+            if (!files.files.length) {
+                return;
+            }
+
+            const runs = [];
+            const skipped = [];
+            for (const file of files.files) {
+                try {
+                    runs.push(await readRun(file));
+                } catch {
+                    skipped.push(file.name);
+                }
+            }
+
+            groupRuns(runs);
+            const count = `Runs: ${runs.length} · Commits: ${commits.size} · Environments: ${environments.length}`;
+            const warning = skipped.length ? ` · Skipped files with missing or unreadable run data: ${skipped.join(', ')}` : '';
+            document.getElementById('status').textContent = count + warning;
+            document.querySelector('main').hidden = !runs.length;
+            if (!runs.length) {
+                return;
+            }
+
+            const loads = new Set(runs.flatMap(run => run.summaries.map(s => s.level)));
+            load.replaceChildren(...Array.from(loads, name => new Option(name)));
+            load.labels[0].hidden = loads.size === 1;
+            if (loads.has('High')) {
+                load.value = 'High';
+            }
+
+            const operations = new Set(runs.flatMap(run => run.summaries.map(s => s.operation)));
+            operation.replaceChildren(...[...operations].sort().map(name => new Option(name)));
+            if (operations.has('Booking.Confirmed')) {
+                operation.value = 'Booking.Confirmed';
+            }
+
+            document.getElementById('legend').replaceChildren(...environments.map(environment => {
+                const label = document.createElement('span');
+                labelEnvironment(label, environment);
+                return label;
+            }));
+
+            selected = commits.size - 1;
+            render();
+            plot.scrollLeft = plot.scrollWidth;
+        }
+
+        function median(values) {
+            const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+            if (!sorted.length) {
+                return null;
+            }
+
+            const middle = Math.floor(sorted.length / 2);
+            return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+        }
+
+        function point(runs, environment) {
+            const values = runs.filter(run => run.environment === environment.name).map(run => {
+                const summary = run.summaries.find(s => s.level === load.value && s.operation === operation.value);
+                const level = run.levels?.find(item => item.name === load.value);
+                return { date: run.startedUtc, summary, value: summary?.[statistic.value], level, rounds: run.roundsPerLevel };
+            });
+
+            return { environment, values, value: median(values.map(run => run.value)) };
+        }
+
+        function format(value) {
+            if (value == null) {
+                return '–';
+            }
+
+            return statistic.value === 'failurePercent' ? `${value.toFixed(2)}%` : `${value.toFixed(3)} ms`;
+        }
+
+        function workload(level, rounds) {
+            if (!level) {
+                return '–';
+            }
+
+            return [
+                `${level.name} · Rounds: ${rounds} · Nodes: ${level.nodeCounts.join(' / ')}`,
+                `Resources: ${level.resources} · Pools: ${level.pools} · Workflows: ${level.workflows}`,
+                `Jobs: ${level.jobs} · From workflows: ${level.workflowJobs}`,
+                `Capabilities: ${level.capabilities} · Capacities: ${level.capacities}`
+            ].join('\n');
+        }
+
+        function inspect(index, points) {
+            selected = index;
+            chart.querySelector('.active')?.classList.remove('active');
+            chart.querySelectorAll('.commit')[index].classList.add('active');
+            document.getElementById('sha').textContent = [...commits.keys()][index];
+
+            const details = document.getElementById('details');
+            details.replaceChildren();
+            for (const group of points) {
+                for (const [i, run] of group.values.entries()) {
+                    const row = details.insertRow();
+                    if (i === 0) {
+                        const name = row.insertCell();
+                        const aggregate = row.insertCell();
+                        name.rowSpan = aggregate.rowSpan = group.values.length;
+                        labelEnvironment(name, group.environment);
+                        aggregate.textContent = format(group.value);
+                    }
+
+                    row.insertCell().textContent = run.date.replace('T', ' ').replace(/Z$/, '');
+                    row.insertCell().textContent = format(run.value);
+                    row.insertCell().textContent = run.summary?.count ?? '–';
+                    if (statistic.value !== 'failurePercent') {
+                        row.insertCell().textContent = run.summary?.failurePercent?.toFixed(2) ?? '–';
+                    }
+
+                    const counts = row.insertCell();
+                    counts.className = 'workload';
+                    counts.textContent = workload(run.level, run.rounds);
+                }
+            }
+        }
+
+        function svg(parent, tag, attributes) {
+            const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
+            for (const [key, value] of Object.entries(attributes)) {
+                element.setAttribute(key, value);
+            }
+            parent.append(element);
+            return element;
+        }
+
+        function drawCommits(columns, spacing) {
+            for (const [index, sha] of [...commits.keys()].entries()) {
+                const group = svg(chart, 'g', { class: 'commit', tabindex: 0, 'aria-label': `Commit ${sha}` });
+                svg(group, 'rect', { x: spacing * index, y: 4, width: spacing, height: 294, rx: 4 });
+                svg(group, 'text', { x: spacing * (index + .5), y: 285, 'text-anchor': 'middle', 'font-family': 'monospace' }).textContent = sha.slice(0, 8);
+                for (const event of ['pointermove', 'focus', 'click']) {
+                    group.addEventListener(event, () => {
+                        if (index !== selected) {
+                            inspect(index, columns[index]);
+                        }
+                    });
+                }
+            }
+        }
+
+        function render() {
+            if (!commits.size) {
+                return;
+            }
+
+            const columns = [...commits.values()].map(runs => environments.map(env => point(runs, env)));
+            const percent = statistic.value === 'failurePercent';
+            const metric = statistic.selectedOptions[0].text;
+            document.getElementById('metric').textContent = metric;
+            document.getElementById('failed').hidden = percent;
+            document.getElementById('axis').textContent = percent ? 'Failure rate (%)' : `${metric} · Duration (ms)`;
+
+            const maximum = Math.max(...columns.flat().map(p => p.value ?? 0)) || 1;
+            const magnitude = 10 ** Math.floor(Math.log10(maximum / 4));
+            const step = Math.ceil(maximum / 4 / magnitude) * magnitude;
+            const ceiling = percent ? Math.min(100, 4 * step) : 4 * step;
+            const spacing = Math.max(88, (plot.clientWidth - 2) / columns.length);
+            const width = spacing * columns.length;
+            const x = index => spacing * (index + .5);
+            const y = value => 264 - 242 * value / ceiling;
+            chart.setAttribute('width', width);
+            chart.replaceChildren();
+            scale.replaceChildren();
+            drawCommits(columns, spacing);
+
+            const lines = svg(chart, 'g', { 'pointer-events': 'none' });
+            for (let i = 0; i <= 4; i++) {
+                const value = ceiling * i / 4;
+                svg(lines, 'line', { x1: 0, x2: width, y1: y(value), y2: y(value), stroke: '#dce3eb' });
+                svg(scale, 'text', { x: 55, y: y(value) + 4, 'text-anchor': 'end' }).textContent = Number(value.toPrecision(5));
+            }
+
+            for (const [i, environment] of environments.entries()) {
+                const series = svg(lines, 'g', { fill: environment.color, stroke: environment.color });
+                const coordinates = [];
+                for (const [index, column] of columns.entries()) {
+                    const value = column[i].value;
+                    if (value != null) {
+                        coordinates.push(`${x(index)},${y(value)}`);
+                        svg(series, 'circle', { cx: x(index), cy: y(value), r: 4 });
+                    }
+                }
+                svg(series, 'polyline', { points: coordinates.join(' '), fill: 'none', 'stroke-width': 2 });
+            }
+
+            inspect(selected, columns[selected]);
+        }
+
+        document.getElementById('open').addEventListener('click', () => files.click());
+        files.addEventListener('change', openFiles);
+        for (const control of [operation, load, statistic]) {
+            control.addEventListener('change', render);
+        }
+        new ResizeObserver(render).observe(plot);
+    </script>
+</body>
+</html>
