@@ -18,6 +18,7 @@ namespace DevPack.ScaleTests.ScaleUp
 		private readonly IArtifactWriter writer;
 		private readonly Action<string> log;
 		private readonly Random random = new Random(42);
+		private readonly Random exampleRandom = new Random();
 		private readonly DateTime day;
 		private readonly DateTime bookingStart;
 		private readonly string prefix;
@@ -49,6 +50,30 @@ namespace DevPack.ScaleTests.ScaleUp
 			AddResources(level);
 			AddWorkflows(level);
 			AddJobs(level);
+		}
+
+		internal Dictionary<string, ApiNamedObject> ReadExamples()
+		{
+			var examples = new Dictionary<string, ApiNamedObject>();
+			AddExample("resources", resources, resource => api.Resources.Read(resource.Id));
+			AddExample("pools", poolIds, api.ResourcePools.Read);
+			AddExample("workflows", Bookings, booking => api.Workflows.Read(booking.WorkflowId));
+			AddExample("jobs", JobIds, api.Jobs.Read);
+			AddExample("capabilities", capabilityIds, api.Capabilities.Read);
+			AddExample("capacities", capacityIds, api.Capacities.Read);
+			return examples;
+
+			void AddExample<T>(string type, IReadOnlyList<T> items, Func<T, ApiNamedObject?> read)
+			{
+				if (items.Count == 0)
+				{
+					return;
+				}
+
+				var example = read(items[exampleRandom.Next(items.Count)])
+					?? throw new InvalidOperationException($"Could not read a seeded workload example for {type}.");
+				examples.Add(type, example);
+			}
 		}
 
 		internal void Cleanup(bool removeResources)

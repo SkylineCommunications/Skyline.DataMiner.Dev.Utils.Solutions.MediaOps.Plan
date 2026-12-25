@@ -9,17 +9,31 @@ namespace DevPack.ScaleTests.Reporting
 	using DevPack.ScaleTests.Measurements;
 
 	using Newtonsoft.Json;
+	using Newtonsoft.Json.Linq;
 	using Newtonsoft.Json.Serialization;
+
+	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 
 	/// <summary>
 	/// Packages a run's metrics and offline reports for manual download.
 	/// </summary>
 	internal static class BundleWriter
 	{
+		private static readonly JsonSerializerSettings SerializerSettings = new()
+		{
+			ContractResolver = new CamelCasePropertyNamesContractResolver(),
+			StringEscapeHandling = StringEscapeHandling.EscapeHtml,
+		};
+
 		internal static string OutputDirectory { get; } = Directory.CreateDirectory(Path.Combine(
 			Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Skyline", "MediaOpsPlan", "Scale")).FullName;
 
-		internal static string Save(DateTime startedUtc, ScaleLevel[] levels, List<Attempt> attempts, List<object> samples, List<object> durations)
+		internal static JObject SnapshotExamples(IReadOnlyDictionary<string, ApiNamedObject> examples)
+		{
+			return JObject.FromObject(examples, JsonSerializer.Create(SerializerSettings));
+		}
+
+		internal static string Save(DateTime startedUtc, ScaleLevel[] levels, List<Attempt> attempts, List<object> samples, List<object> durations, JObject examples)
 		{
 			var run = new
 			{
@@ -33,13 +47,10 @@ namespace DevPack.ScaleTests.Reporting
 				Summaries = attempts.GroupBy(a => new { a.Level, a.Operation }).Select(Summarize),
 				Attempts = attempts,
 				Samples = samples,
+				Examples = examples,
 			};
 
-			string json = JsonConvert.SerializeObject(run, new JsonSerializerSettings
-			{
-				ContractResolver = new CamelCasePropertyNamesContractResolver(),
-				StringEscapeHandling = StringEscapeHandling.EscapeHtml,
-			});
+			string json = JsonConvert.SerializeObject(run, SerializerSettings);
 
 			string metricsName = MetricsFileName(run.Environment, run.CommitSha, startedUtc);
 			string path = Path.Combine(OutputDirectory, Path.ChangeExtension(metricsName, ".zip"));

@@ -5,6 +5,8 @@ namespace DevPack.ScaleTests
 	using DevPack.ScaleTests.Reporting;
 	using DevPack.ScaleTests.ScaleUp;
 
+	using Newtonsoft.Json.Linq;
+
 	using Skyline.DataMiner.Net;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 
@@ -47,6 +49,7 @@ namespace DevPack.ScaleTests
 			var api = new MediaOpsPlanApi(connection);
 			var started = DateTime.UtcNow;
 			var attempts = new List<Attempt>();
+			var examples = new JObject();
 			var sampler = new SystemSampler();
 			using var progress = new RunProgress(sampler);
 			var workload = new MediaOpsWorkload(api, new ArtifactWriter(api), started, progress.Log);
@@ -64,6 +67,8 @@ namespace DevPack.ScaleTests
 						}
 
 						Measure(api, workload, level, attempts, progress);
+						sampler.Stage = $"{level.Name} Examples";
+						examples.Add(level.Name, BundleWriter.SnapshotExamples(workload.ReadExamples()));
 						removeResources = level == config.Levels.Last();
 					}
 					finally
@@ -76,7 +81,7 @@ namespace DevPack.ScaleTests
 				}
 			}
 
-			string archive = BundleWriter.Save(started, config.Levels, attempts, sampler.Samples, progress.Durations);
+			string archive = BundleWriter.Save(started, config.Levels, attempts, sampler.Samples, progress.Durations, examples);
 			progress.Log($"Results saved: {archive}");
 			Console.WriteLine($"Scale results: {archive}");
 

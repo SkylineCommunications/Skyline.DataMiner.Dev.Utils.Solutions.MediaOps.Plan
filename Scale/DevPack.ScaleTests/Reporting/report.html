@@ -42,6 +42,10 @@
         dialog h2 { margin-top: 0; }
         dialog form { float: right; margin-left: 1rem; }
         dialog form button { padding: .35rem .8rem; border: 1px solid #b5cadc; border-radius: .3rem; background: #e9f1f9; color: #075994; font: inherit; cursor: pointer; }
+        #call-details { width: min(66rem, 88vw); }
+        .call-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr)); gap: 1.25rem; }
+        .call-value { white-space: pre-wrap; }
+        #example-json { max-height: 60vh; margin-bottom: 0; padding: .75rem; overflow: auto; background: #f1f7fc; white-space: pre-wrap; }
         @media (max-width: 32rem) {
             body { margin: 1rem auto; }
             h1 { font-size: 1.5rem; }
@@ -80,6 +84,7 @@
     </header>
     <main hidden>
         <h2>Workload</h2>
+        <p>Select an object count to see a randomly selected example from that load.</p>
         <div class="scroll"><table id="levels"></table></div>
         <h2>Full booking</h2>
         <p>From resource selection through confirmation and readback. Excludes the batch read and job deletion.</p>
@@ -104,7 +109,7 @@
         <p>Measurement includes the time between calls.</p>
         <div class="scroll"><table id="durations"></table></div>
         <h2>Individual calls</h2>
-        <p>Select a call to see the machine and process readings nearest to its start.</p>
+        <p>Select a call to see its input, output, and the machine and process readings nearest to its start.</p>
         <label for="calls-load">Load</label>
         <select id="calls-load" aria-label="Load for individual calls" aria-controls="calls"></select>
         <div class="scroll"><table id="calls" aria-label="Individual calls" hidden></table></div>
@@ -114,18 +119,33 @@
         <h2 id="call-title"></h2>
         <p id="call-info"></p>
         <p id="call-error"></p>
-        <h3>Nearest machine sample</h3>
-        <p id="sample-time"></p>
-        <div id="readings">
-            <dl>
-                <div><dt>Machine CPU</dt><dd id="cpu"></dd></div>
-                <div><dt>Free memory</dt><dd id="memory"></dd></div>
-                <div><dt>Disk read</dt><dd id="read"></dd></div>
-                <div><dt>Disk write</dt><dd id="write"></dd></div>
-            </dl>
-            <h3>Processes at this sample</h3>
-            <div class="scroll"><table id="sample-processes"></table></div>
+        <div class="call-columns">
+            <div>
+                <h3>Input</h3>
+                <p class="call-value" id="call-input"></p>
+                <h3>Output</h3>
+                <p class="call-value" id="call-output"></p>
+            </div>
+            <div>
+                <h3>Nearest machine sample</h3>
+                <p id="sample-time"></p>
+                <div id="readings">
+                    <dl>
+                        <div><dt>Machine CPU</dt><dd id="cpu"></dd></div>
+                        <div><dt>Free memory</dt><dd id="memory"></dd></div>
+                        <div><dt>Disk read</dt><dd id="read"></dd></div>
+                        <div><dt>Disk write</dt><dd id="write"></dd></div>
+                    </dl>
+                    <h3>Processes at this sample</h3>
+                    <div class="scroll"><table id="sample-processes"></table></div>
+                </div>
+            </div>
         </div>
+    </dialog>
+    <dialog id="workload-example" aria-labelledby="example-title">
+        <form method="dialog"><button autofocus>Close</button></form>
+        <h2 id="example-title"></h2>
+        <pre id="example-json" tabindex="0" aria-label="Example JSON"></pre>
     </dialog>
     <script id="data" type="application/json"><!--RUN--></script>
     <script>
@@ -287,6 +307,8 @@
             document.getElementById('call-info').textContent =
                 `${attempt.level} · Round ${attempt.round} · ${callDuration(attempt.milliseconds, 4)} · ${attempt.startUtc}`;
             document.getElementById('call-error').textContent = attempt.error ?? '';
+            document.getElementById('call-input').textContent = attempt.input;
+            document.getElementById('call-output').textContent = attempt.output;
 
             const start = utcTicks(attempt.startUtc);
             let nearest;
@@ -317,13 +339,24 @@
             dialog.showModal();
         }
 
-        function linkCall(cell, attempt, samples, target = cell) {
+        function linkCell(cell, title, show, target = cell) {
             const button = document.createElement('button');
             button.textContent = cell.textContent;
-            button.title = `Inspect ${attempt.operation}, ${attempt.level} round ${attempt.round}`;
+            button.title = title;
             cell.className = 'link';
             cell.replaceChildren(button);
-            target.addEventListener('click', () => showCall(attempt, samples));
+            target.addEventListener('click', show);
+        }
+
+        function linkCall(cell, attempt, samples, target = cell) {
+            linkCell(cell, `Inspect ${attempt.operation}, ${attempt.level} round ${attempt.round}`,
+                () => showCall(attempt, samples), target);
+        }
+
+        function showExample(title, example) {
+            document.getElementById('example-title').textContent = title;
+            document.getElementById('example-json').textContent = JSON.stringify(example, null, 2);
+            document.getElementById('workload-example').showModal();
         }
 
         function timings(run, id, groups) {
@@ -376,12 +409,25 @@
                 (row, index) => linkCall(row.cells[3], attempts[index], run.samples, row));
         }
 
+        function workload(run) {
+            const headers = ['Level', 'Resources', 'Pools', 'Workflows', 'Confirmed jobs', 'From workflows', 'Nodes per job / workflow', 'Capabilities', 'Capacities'];
+            const exampleTypes = { Resources: 'resources', Pools: 'pools', Workflows: 'workflows', 'Confirmed jobs': 'jobs', Capabilities: 'capabilities', Capacities: 'capacities' };
+            const rows = run.levels.map(l => [l.name, l.resources, l.pools, l.workflows, l.jobs, l.workflowJobs, l.nodeCounts.join(' / '), l.capabilities, l.capacities]);
+            table('levels', headers, rows, (row, index) => {
+                const level = run.levels[index].name;
+                row.dataset.load = level;
+                for (const [header, type] of Object.entries(exampleTypes)) {
+                    const example = run.examples[level][type];
+                    if (example) {
+                        const title = `${header} example · ${level}`;
+                        linkCell(row.cells[headers.indexOf(header)], title, () => showExample(title, example));
+                    }
+                }
+            });
+        }
+
         function render(run) {
-            table('levels', ['Level', 'Resources', 'Pools', 'Workflows', 'Confirmed jobs', 'From workflows', 'Nodes per job / workflow', 'Capabilities', 'Capacities'],
-                run.levels.map(l => [l.name, l.resources, l.pools, l.workflows, l.jobs, l.workflowJobs, l.nodeCounts.join(' / '), l.capabilities, l.capacities]),
-                (row, index) => {
-                    row.dataset.load = run.levels[index].name;
-                });
+            workload(run);
 
             const bookings = run.summaries.filter(s => s.operation === 'Booking.Confirmed');
             const api = run.summaries.filter(s => s.operation !== 'Booking.Confirmed');

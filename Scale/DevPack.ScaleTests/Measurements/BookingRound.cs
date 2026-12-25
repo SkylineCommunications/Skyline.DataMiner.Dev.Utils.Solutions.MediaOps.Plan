@@ -3,9 +3,6 @@ namespace DevPack.ScaleTests.Measurements
 	using DevPack.ScaleTests.Configuration;
 	using DevPack.ScaleTests.ScaleUp;
 
-	using Skyline.DataMiner.Net.Helper;
-	using Skyline.DataMiner.Net.Messages.SLDataGateway;
-	using Skyline.DataMiner.SDM;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 	using Skyline.DataMiner.Utils.PerformanceAnalyzer;
 
@@ -14,13 +11,9 @@ namespace DevPack.ScaleTests.Measurements
 	/// </summary>
 	internal sealed class BookingRound
 	{
-		private const int JobReadBatchSize = 1000;
-
 		private readonly IMediaOpsPlanApi api;
 		private readonly PerformanceTracker measurement;
 		private readonly List<Attempt> attempts;
-		private PerformanceTracker booking = null!;
-		private string? activeCall;
 
 		internal BookingRound(IMediaOpsPlanApi api, PerformanceTracker measurement, List<Attempt> attempts)
 		{
@@ -31,49 +24,39 @@ namespace DevPack.ScaleTests.Measurements
 
 		internal void Run(string level, int round, BookingSelection selection, IReadOnlyCollection<Guid> jobIds)
 		{
-			ReadBatch(level, round, jobIds);
-			Book(level, round, selection);
-		}
-
-		private void ReadBatch(string level, int round, IReadOnlyCollection<Guid> jobIds)
-		{
-			string? error = null;
-			var batch = new PerformanceTracker(measurement, "Plan", "Jobs.Read (batch)");
 			try
 			{
-				Job[] jobs;
-				using (batch)
-				{
-					jobs = jobIds.Batch(JobReadBatchSize).SelectMany(ids => api.Jobs.Read(ids)).ToArray();
-				}
-
-				ScaleFailure.Require(jobs.Length == jobIds.Count, $"Expected {jobIds.Count} seeded jobs, received {jobs.Length}.");
+				var calls = new MeasuredPlanCalls(api, measurement, attempts, level, round);
+				calls.ReadJobs(jobIds);
 			}
-			catch (ScaleFailure exception)
+			catch (ScaleFailure)
 			{
-				error = exception.Message;
+				// The read attempt already recorded the failure. Continue with the separate booking measurement.
 			}
 
-			attempts.Add(new Attempt(level, round, batch.TrackedMethod, error));
+			Book(level, round, selection);
 		}
 
 		private void Book(string level, int round, BookingSelection selection)
 		{
+			string name = $"SCALETEST {level} {round}";
 			Job? job = null;
+			Job? readback = null;
 			string? error = null;
-			activeCall = null;
+			var booking = new PerformanceTracker(measurement, "Plan", "Booking.Confirmed");
 
 			try
 			{
-				using (booking = new PerformanceTracker(measurement, "Plan", "Booking.Confirmed"))
+				using (booking)
 				{
-					SelectResources(selection);
-					job = PrepareJob(selection, $"SCALETEST {level} {round}");
+					var calls = new MeasuredPlanCalls(api, booking, attempts, level, round);
+					SelectResources(calls, selection);
+					job = PrepareJob(calls, selection, name);
 
-					var draft = Call("Jobs.Create", () => api.Jobs.Create(job));
-					var tentative = Call("Jobs.SaveAsTentative", () => api.Jobs.SaveAsTentative(draft), saved => saved.State == JobState.Tentative);
-					Call("Jobs.Confirm", () => api.Jobs.Confirm(tentative), saved => saved.State == JobState.Confirmed);
-					Call("Jobs.Read", () => api.Jobs.Read(job.Id), stored => stored.State == JobState.Confirmed);
+					var draft = calls.CreateJob(job);
+					var tentative = calls.SaveJobAsTentative(draft);
+					calls.ConfirmJob(tentative);
+					readback = calls.ReadConfirmedJob(job.Id);
 				}
 			}
 			catch (ScaleFailure exception)
@@ -88,37 +71,24 @@ namespace DevPack.ScaleTests.Measurements
 				}
 			}
 
-			foreach (var call in booking.TrackedMethod.SubMethods)
-			{
-				string? callError = call.MethodName == activeCall ? error : null;
-				attempts.Add(new Attempt(level, round, call, callError));
-			}
-
-			attempts.Add(new Attempt(level, round, booking.TrackedMethod, error));
+			string input = $"Job: {name}\nWorkflow ID: {selection.WorkflowId}\nResources: {selection.ResourceIds.Length}\nStart: {selection.Start:O}\nEnd: {selection.End:O}";
+			string output = readback == null ? "No confirmed job read back" : $"Job: {readback.Name} ({readback.State})";
+			attempts.Add(new Attempt(level, round, booking.TrackedMethod, input, output, error));
 		}
 
-		private void SelectResources(BookingSelection selection)
+		private static void SelectResources(MeasuredPlanCalls calls, BookingSelection selection)
 		{
-			var ids = selection.ResourceIds;
-			Call("Resources.Read", () => api.Resources.Read(ids).ToArray(), resources => resources.Length == ids.Length);
-			var pool = Call("ResourcePools.Read", () => api.ResourcePools.Read(selection.PoolId));
-			Call("Resources.GetResourcesInPool", () => api.Resources.GetResourcesInPool(pool).ToArray());
-
-			var request = new EligibleResourcesContext(selection.Start, selection.End)
-			{
-				Filter = ResourceExposers.ResourcePoolIds.Contains(pool.Id),
-			};
-			Call("Resources.GetEligibleResources",
-				() => api.Resources.GetEligibleResources(request).EligibleResources.Select(item => item.Resource.Id).ToArray(),
-				eligible => ids.All(eligible.Contains));
+			calls.ReadResources(selection.ResourceIds);
+			var pool = calls.ReadResourcePool(selection.PoolId);
+			calls.GetResourcesInPool(pool);
+			calls.GetEligibleResources(pool, selection.Start, selection.End, selection.ResourceIds);
 		}
 
-		private Job PrepareJob(BookingSelection selection, string name)
+		private Job PrepareJob(MeasuredPlanCalls calls, BookingSelection selection, string name)
 		{
-			var complete = WorkflowExposers.State.Equal(WorkflowState.Complete);
-			var workflows = Call("Workflows.Read", () => api.Workflows.Read(complete).ToArray());
+			var workflows = calls.ReadCompleteWorkflows();
 			var workflow = workflows.Single(item => item.Id == selection.WorkflowId);
-			Call("GlobalSettings.GetJobSettings", () => api.GlobalSettings.GetJobSettings());
+			calls.GetJobSettings();
 
 			var job = Job.FromWorkflow(api, workflow);
 			job.Name = name;
@@ -128,22 +98,6 @@ namespace DevPack.ScaleTests.Measurements
 			job.PostRollEnd = selection.End;
 
 			return job;
-		}
-
-		private T Call<T>(string name, Func<T> action, Func<T, bool>? valid = null)
-		{
-			activeCall = name;
-			T result;
-			using (new PerformanceTracker(booking, "Plan", name))
-			{
-				result = action();
-			}
-
-			bool succeeded = result != null && (valid == null || valid(result));
-			ScaleFailure.Require(succeeded, $"{name} did not return the expected result.");
-			activeCall = null;
-
-			return result;
 		}
 	}
 }
