@@ -378,6 +378,20 @@
 		void SetOrchestrationState(Guid id, OrchestrationUpdateDetails updateDetails);
 
 		/// <summary>
+		/// Reports that the Resource Manager could not run the start actions of the job's reservation, for example because
+		/// the element of a resource was not active. Adds or updates the <see cref="StartActionsFailedJobValidationError"/>
+		/// (<c>J107</c>) on the job and flags the resource nodes of the failing resources (<see cref="JobResourceNode.HasError"/>).
+		/// The job state is not changed. A job update keeps the error; <see cref="JobValidationResult.SyncToJob"/> removes it
+		/// once every resource of the job is available again, and the transition of the job to running removes it as well.
+		/// </summary>
+		/// <param name="jobId">The unique identifier of the job.</param>
+		/// <param name="failures">The failures reported by the Resource Manager. Must contain at least one failure.</param>
+		/// <exception cref="ArgumentException">Thrown when <paramref name="jobId"/> is <see cref="Guid.Empty"/> or <paramref name="failures"/> is empty or contains <see langword="null"/>.</exception>
+		/// <exception cref="ArgumentNullException">Thrown when <paramref name="failures"/> is <see langword="null"/>.</exception>
+		/// <exception cref="MediaOpsException">Thrown when the job does not exist or could not be saved.</exception>
+		void ReportStartActionsFailure(Guid jobId, IEnumerable<StartActionsFailure> failures);
+
+		/// <summary>
 		/// Deletes the specified <see cref="Job"/> using the provided <see cref="JobDeleteOptions"/>.
 		/// </summary>
 		/// <param name="job">The job to delete.</param>

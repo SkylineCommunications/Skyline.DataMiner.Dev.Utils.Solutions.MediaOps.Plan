@@ -32,8 +32,8 @@ namespace Skyline.DataMiner.Solutions.MediaOps.Plan.UnitTesting.Simulation
 		/// <summary>Gets the protocol version.</summary>
 		public string ProtocolVersion { get; }
 
-		/// <summary>Gets the element state.</summary>
-		public ElementState State { get; } = ElementState.Active;
+		/// <summary>Gets or sets the element state, so tests can pause, stop or put the element in error.</summary>
+		public ElementState State { get; set; } = ElementState.Active;
 
 		internal LiteElementInfoEvent ToLiteElementInfo()
 		{

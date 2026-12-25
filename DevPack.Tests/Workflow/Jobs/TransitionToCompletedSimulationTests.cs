@@ -134,7 +134,7 @@ namespace RT_MediaOps.Plan.Workflow.Jobs
 			var job = CreateConfirmedJob(api);
 			SetReservationStatus(resourceManagerHelper, job.Id, ReservationStatus.Ended);
 
-			var result = api.Jobs.SynchronizeState(job.Id);
+			var result = api.Jobs.SynchronizeState([job.Id]).Single();
 
 			Assert.AreEqual(JobState.Completed, result.State);
 			Assert.AreEqual(ReservationStatus.Ended, GetReservation(resourceManagerHelper, job.Id).Status);

@@ -47,6 +47,7 @@
 		private int resourceReads;
 		private int propertyReads;
 		private int propertyValuesReads;
+		private int elementReads;
 		private int maxPropertyReadClauses;
 		private int rejectedDomInstanceWrites;
 
@@ -106,11 +107,21 @@
 		internal int PropertyValuesReads => Volatile.Read(ref propertyValuesReads);
 
 		/// <summary>
+		/// Gets the number of element reads by ID.
+		/// </summary>
+		internal int ElementReads => Volatile.Read(ref elementReads);
+
+		/// <summary>
 		/// Gets or sets a value indicating whether the next configuration read fails, like a read that times out.
 		/// </summary>
 		internal bool FailNextConfigurationRead { get; set; }
 
 		internal Func<DMSMessage, bool> FailNextMessageWhen { get; set; }
+
+		/// <summary>
+		/// Gets or sets the exception that <see cref="FailNextMessageWhen"/> throws instead of a <see cref="TimeoutException"/>.
+		/// </summary>
+		internal Exception? FailureException { get; set; }
 
 		internal bool FailureTriggered { get; private set; }
 
@@ -119,6 +130,12 @@
 		/// the other instances of the same request are saved.
 		/// </summary>
 		internal Func<DomInstance, bool>? RejectDomInstanceWrite { get; set; }
+
+		/// <summary>
+		/// Gets or sets the reason of the DOM error that is reported for a rejected instance, for example
+		/// <see cref="DomInstanceError.Reason.StatusChangeNotAllowedForNormalUpdate"/> to mirror a concurrent status transition.
+		/// </summary>
+		internal DomInstanceError.Reason? RejectionReason { get; set; }
 
 		internal int RejectedDomInstanceWrites => Volatile.Read(ref rejectedDomInstanceWrites);
 
@@ -132,6 +149,7 @@
 			Interlocked.Exchange(ref resourceReads, 0);
 			Interlocked.Exchange(ref propertyReads, 0);
 			Interlocked.Exchange(ref propertyValuesReads, 0);
+			Interlocked.Exchange(ref elementReads, 0);
 			Interlocked.Exchange(ref maxPropertyReadClauses, 0);
 
 			while (recurringJobReadFilters.TryDequeue(out _))
@@ -147,7 +165,7 @@
 			{
 				FailNextMessageWhen = null;
 				FailureTriggered = true;
-				throw new TimeoutException("Simulated failure of a selected message.");
+				throw FailureException ?? new TimeoutException("Simulated failure of a selected message.");
 			}
 
 
@@ -166,6 +184,10 @@
 				case ManagerStoreReadRequest<Parameter> _:
 				case ManagerStoreStartPagingRequest<Parameter> _:
 					Interlocked.Increment(ref profileParameterReads);
+					break;
+
+				case GetElementByIDMessage _:
+					Interlocked.Increment(ref elementReads);
 					break;
 			}
 		}
@@ -292,7 +314,13 @@
 				foreach (var id in rejectedIds)
 				{
 					var traceData = new TraceData();
-					traceData.Add(new DomInstanceError { DomInstanceId = id, Message = "Simulated rejection of the DOM instance." });
+					var error = new DomInstanceError { DomInstanceId = id, Message = "Simulated rejection of the DOM instance." };
+					if (RejectionReason.HasValue)
+					{
+						error.ErrorReason = RejectionReason.Value;
+					}
+
+					traceData.Add(error);
 					traceDataPerItem[id] = traceData;
 				}
 

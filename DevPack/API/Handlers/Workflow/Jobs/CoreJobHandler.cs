@@ -23,6 +23,14 @@
 	{
 		internal const string JobIdPropertyName = "Job ID";
 
+		internal const string StartActionsFailureEventName = "OnStartActionsFailureEvent";
+
+		// Runs the reservation's START/STOP events and, through its OnSrmStartActionsFailure entry point, the start actions
+		// failure event, so a job whose reservation can't start reports the failure instead of staying Confirmed.
+		internal const string ReservationActionsScriptName = "MediaOps_SRM_Scheduling Actions";
+
+		private const string ReservationActionsScriptOptions = "NoConfirmation,NoSetCheck,Asynchronous";
+
 		// Allows the reservation end event to fire slightly before the reservation stop time (or a small clock
 		// difference between the script host and SRM) while the reservation is still reported as Ongoing.
 		internal static readonly TimeSpan ReservationEndTolerance = TimeSpan.FromSeconds(1);
@@ -151,7 +159,7 @@
 
 		private static string ComposeReservationActionScriptConfig(Guid reservationId, string action)
 		{
-			return $"Script:MediaOps_SRM_Scheduling Actions||Reservation ID={reservationId};Action={action}|||NoConfirmation,NoSetCheck,Asynchronous";
+			return $"Script:{ReservationActionsScriptName}||Reservation ID={reservationId};Action={action}|||{ReservationActionsScriptOptions}";
 		}
 
 		// Errors translated from core reservation errors are only aware of the reservation, not of the job it belongs to.
@@ -518,6 +526,9 @@
 
 				var reservation = moveReservation(mapping.Reservation);
 
+				// A manual start makes SRM run the start actions right away, so ensure the failure event is up to date before saving.
+				SyncStartActionsFailureEvent(reservation);
+
 				toUpdate.Add(reservation);
 				domJobsByReservationId[reservation.ID] = mapping.Job;
 			}
@@ -783,11 +794,27 @@
 
 				if (mapping.Reservation.Status == reservationStatus || statusesToKeep.Contains(mapping.Reservation.Status))
 				{
+					// Refresh the failure event even if an earlier confirm already updated the reservation status.
+					if (reservationStatus == Skyline.DataMiner.Net.Messages.ReservationStatus.Confirmed
+						&& mapping.Reservation.Status == Skyline.DataMiner.Net.Messages.ReservationStatus.Confirmed
+						&& SyncStartActionsFailureEvent(mapping.Reservation))
+					{
+						toUpdate.Add(mapping.Reservation);
+						domJobsByReservationId[mapping.Reservation.ID] = mapping.Job;
+						continue;
+					}
+
 					ReportSuccess(mapping.Job);
 					continue;
 				}
 
 				mapping.Reservation.Status = reservationStatus;
+
+				// Make sure the failure event is current before the confirmed reservation starts.
+				if (reservationStatus == Skyline.DataMiner.Net.Messages.ReservationStatus.Confirmed)
+				{
+					SyncStartActionsFailureEvent(mapping.Reservation);
+				}
 
 				toUpdate.Add(mapping.Reservation);
 				domJobsByReservationId[mapping.Reservation.ID] = mapping.Job;
@@ -833,6 +860,7 @@
 			updateRequired |= SyncProperties(job, reservation);
 			updateRequired |= SyncTime(job, ref reservation);
 			updateRequired |= SyncEvents(reservation);
+			updateRequired |= SyncStartActionsFailureEvent(reservation);
 			updateRequired |= SyncResources(job, reservation, releaseQuarantinedUsage);
 
 			return updateRequired;
@@ -898,6 +926,23 @@
 			}
 
 			reservation.QuarantineHandlingScriptName = expected;
+			return true;
+		}
+
+		private static bool SyncStartActionsFailureEvent(CoreReservation reservation)
+		{
+			// SLAutomation requires the declared script parameters even though SRM supplies a separate callback payload.
+			var expectedScript = ComposeReservationActionScriptConfig(reservation.ID, "FAIL");
+			var current = reservation.OnStartActionsFailureEvent;
+
+			if (current != null
+				&& string.Equals(current.Name, StartActionsFailureEventName, StringComparison.Ordinal)
+				&& string.Equals(current.Script, expectedScript, StringComparison.Ordinal))
+			{
+				return false;
+			}
+
+			reservation.OnStartActionsFailureEvent = new Skyline.DataMiner.Net.Messages.ReservationEvent(StartActionsFailureEventName, expectedScript);
 			return true;
 		}
 
