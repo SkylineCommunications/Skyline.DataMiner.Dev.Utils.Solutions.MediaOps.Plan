@@ -3,10 +3,10 @@ namespace DevPack.ScaleTests.Measurements
 	using DevPack.ScaleTests.Configuration;
 	using DevPack.ScaleTests.ScaleUp;
 
+	using Skyline.DataMiner.Net.Helper;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
 	using Skyline.DataMiner.SDM;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
-	using Skyline.DataMiner.Solutions.MediaOps.Plan.Exceptions;
 	using Skyline.DataMiner.Utils.PerformanceAnalyzer;
 
 	/// <summary>
@@ -14,6 +14,8 @@ namespace DevPack.ScaleTests.Measurements
 	/// </summary>
 	internal sealed class BookingRound
 	{
+		private const int JobReadBatchSize = 1000;
+
 		private readonly IMediaOpsPlanApi api;
 		private readonly PerformanceTracker measurement;
 		private readonly List<Attempt> attempts;
@@ -42,12 +44,12 @@ namespace DevPack.ScaleTests.Measurements
 				Job[] jobs;
 				using (batch)
 				{
-					jobs = api.Jobs.Read(jobIds).ToArray();
+					jobs = jobIds.Batch(JobReadBatchSize).SelectMany(ids => api.Jobs.Read(ids)).ToArray();
 				}
 
 				ScaleFailure.Require(jobs.Length == jobIds.Count, $"Expected {jobIds.Count} seeded jobs, received {jobs.Length}.");
 			}
-			catch (Exception exception) when (exception is MediaOpsException or MediaOpsBulkException or ScaleFailure)
+			catch (ScaleFailure exception)
 			{
 				error = exception.Message;
 			}
@@ -74,7 +76,7 @@ namespace DevPack.ScaleTests.Measurements
 					Call("Jobs.Read", () => api.Jobs.Read(job.Id), stored => stored.State == JobState.Confirmed);
 				}
 			}
-			catch (Exception exception) when (exception is MediaOpsException or MediaOpsBulkException or ScaleFailure)
+			catch (ScaleFailure exception)
 			{
 				error = exception.Message;
 			}

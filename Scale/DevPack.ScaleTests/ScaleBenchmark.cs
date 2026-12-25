@@ -19,6 +19,24 @@ namespace DevPack.ScaleTests
 		[TestMethod]
 		public void RunPlanScaleBenchmark()
 		{
+			try
+			{
+				RunBenchmark();
+			}
+			catch (Exception exception)
+			{
+				string? details = FailureDetails.DescribeServerError(exception);
+				if (details == null)
+				{
+					throw;
+				}
+
+				throw new InvalidOperationException(details, exception);
+			}
+		}
+
+		private static void RunBenchmark()
+		{
 			var config = Config.Load();
 			if (!config.UseRealDma)
 			{
