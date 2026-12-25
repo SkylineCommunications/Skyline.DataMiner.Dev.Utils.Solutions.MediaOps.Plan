@@ -82,6 +82,7 @@ jobs:
         run: |
           $package = "Scale/QAOpsScalePackage/bin/Release/net48/DataMinerBuild/QAOpsScalePackage.$env:PACKAGE_VERSION.dmtest"
           dataminer-qaops test-run-and-wait `
+            --timeout-in-seconds 21000 `
             --testsuite-id $env:QAOPS_TEST_SUITE_ID `
             --configuration-id $env:QAOPS_CONFIGURATION_ID `
             --test-packages $package `
