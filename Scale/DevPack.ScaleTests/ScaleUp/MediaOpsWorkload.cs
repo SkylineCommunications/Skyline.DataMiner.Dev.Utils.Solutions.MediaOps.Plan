@@ -149,10 +149,11 @@ namespace DevPack.ScaleTests.ScaleUp
 		private void AddResources(ScaleLevel level)
 		{
 			var batch = new List<Resource>();
+			int largestWorkflow = level.NodeCounts.Max();
 			while (resources.Count < level.Resources)
 			{
-				// Low needs three members in its first pool before distributing the remaining resources.
-				int poolIndex = resources.Count < level.NodeCounts[0] ? 0 : resources.Count % poolIds.Count;
+				// Keep enough members together for the largest workflow before spreading the rest.
+				int poolIndex = resources.Count < largestWorkflow ? 0 : resources.Count % poolIds.Count;
 				var pool = poolIds[poolIndex];
 				var capability = capabilityIds[resources.Count % capabilityIds.Count];
 				var capacity = capacityIds[resources.Count % capacityIds.Count];
@@ -177,10 +178,12 @@ namespace DevPack.ScaleTests.ScaleUp
 		private void AddWorkflows(ScaleLevel level)
 		{
 			var membersByPool = resources.ToLookup(resource => resource.ResourcePoolIds.Single());
+			int largestWorkflow = level.NodeCounts.Max();
+			var workflowPools = poolIds.Where(id => membersByPool[id].Count() >= largestWorkflow).ToArray();
 			var workflows = new List<Workflow>();
 			for (int index = 0; index < level.Workflows; index++)
 			{
-				var pool = poolIds[index];
+				var pool = workflowPools[index % workflowPools.Length];
 				int nodeCount = level.NodeCounts[index % level.NodeCounts.Length];
 				var members = membersByPool[pool].Take(nodeCount).ToArray();
 				var workflow = new Workflow { Name = $"{prefix} Workflow {index + 1}" };
@@ -201,15 +204,15 @@ namespace DevPack.ScaleTests.ScaleUp
 
 		private void AddJobs(ScaleLevel level)
 		{
-			// Only direct jobs can overlap the measured slot. They use different resources.
+			// Standard loads reserve the workflow resources for the measured slot.
 			var fromWorkflow = Enumerable.Range(0, level.Jobs)
-				.Where(index => JobStart(index, level.Jobs) != bookingStart)
+				.Where(index => JobStart(index, level) != bookingStart)
 				.OrderBy(_ => random.Next())
 				.Take(level.WorkflowJobs)
 				.ToHashSet();
 
 			var assigned = Bookings.SelectMany(booking => booking.ResourceIds).ToHashSet();
-			var directResources = new Queue<Resource>(resources.Where(resource => !assigned.Contains(resource.Id)));
+			var directResources = new Queue<Resource>(resources.Where(resource => level.IsCustom || !assigned.Contains(resource.Id)));
 			var batch = new List<Job>();
 			for (int index = 0; index < level.Jobs; index++)
 			{
@@ -219,7 +222,7 @@ namespace DevPack.ScaleTests.ScaleUp
 					? Job.FromWorkflow(api, booking.WorkflowId)
 					: CreateDirectJob(directResources, booking.ResourceIds.Length);
 
-				var start = JobStart(index, level.Jobs);
+				var start = JobStart(index, level);
 				var end = start.AddMinutes(ScaleLevel.SlotMinutes);
 				job.Name = $"{prefix} Job {index + 1}";
 				job.PreRollStart = start;
@@ -240,10 +243,17 @@ namespace DevPack.ScaleTests.ScaleUp
 			log($"Jobs created from workflows: {fromWorkflow.Count}/{level.Jobs}");
 		}
 
-		private DateTime JobStart(int index, int count)
+		private DateTime JobStart(int index, ScaleLevel level)
 		{
+			if (level.IsCustom)
+			{
+				// Custom jobs can share the same resource. Skip the measured booking's slot.
+				var start = day.AddMinutes(index * ScaleLevel.SlotMinutes);
+				return start < bookingStart ? start : start.AddMinutes(ScaleLevel.SlotMinutes);
+			}
+
 			int slots = 24 * 60 / ScaleLevel.SlotMinutes;
-			int slot = index * slots / count;
+			int slot = index * slots / level.Jobs;
 			return day.AddMinutes(slot * ScaleLevel.SlotMinutes);
 		}
 

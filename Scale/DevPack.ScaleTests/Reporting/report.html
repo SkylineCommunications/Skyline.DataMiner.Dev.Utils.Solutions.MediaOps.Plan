@@ -63,6 +63,7 @@
         [data-load="Low"] { --load-color: #087e80; }
         [data-load="Medium"] { --load-color: #3474c4; }
         [data-load="High"] { --load-color: #cf6a24; }
+        [data-load="Custom"] { --load-color: #8152aa; }
         .fill { height: .65rem; border-radius: 0 3px 3px 0; background: var(--load-color); }
         #levels td:first-child::before { content: ''; display: inline-block; width: .7rem; height: .7rem; margin-right: .45rem; border-radius: 2px; background: var(--load-color); }
         .bar span:last-child { text-align: right; color: #203247; }
@@ -350,6 +351,13 @@
         function loadSelector(id, levels, showTable) {
             const select = document.getElementById(id + '-load');
             const target = document.getElementById(id);
+            select.hidden = select.labels[0].hidden = levels.length === 1;
+            if (select.hidden) {
+                target.hidden = false;
+                showTable(levels[0].name);
+                return;
+            }
+
             select.replaceChildren(new Option('Select load...', ''), ...levels.map(level => new Option(level.name, level.name)));
             target.hidden = true;
 

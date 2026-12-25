@@ -5,12 +5,11 @@ namespace DevPack.ScaleTests
 	using DevPack.ScaleTests.Reporting;
 	using DevPack.ScaleTests.ScaleUp;
 
-	using Skyline.DataMiner.CICD.Tools.WinEncryptedKeys.Lib;
 	using Skyline.DataMiner.Net;
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
 
 	/// <summary>
-	/// Runs all three levels in order on the QAOps Agent using one Plan client.
+	/// Runs the selected scale levels in order using one Plan client.
 	/// </summary>
 	[TestClass]
 	[TestCategory("IntegrationTest")]
@@ -20,12 +19,13 @@ namespace DevPack.ScaleTests
 		[TestMethod]
 		public void RunPlanScaleBenchmark()
 		{
-			string user = ReadKey("QAOpsDataMinerUser");
-			string password = ReadKey("QAOpsDataMinerPassword");
-			using var connection = ConnectionSettings.GetConnection("localhost");
-			connection.Authenticate(user, password, String.Empty);
-			connection.Subscribe();
+			var config = Config.Load();
+			if (!config.UseRealDma)
+			{
+				Assert.Inconclusive("Set MEDIAOPS_PLAN_USE_REAL_DMA=true to run the scale benchmark on a test system.");
+			}
 
+			using var connection = CreateConnection(config);
 			var api = new MediaOpsPlanApi(connection);
 			var started = DateTime.UtcNow;
 			var attempts = new List<Attempt>();
@@ -35,7 +35,7 @@ namespace DevPack.ScaleTests
 
 			using (sampler)
 			{
-				foreach (var level in ScaleLevel.All)
+				foreach (var level in config.Levels)
 				{
 					bool removeResources = true;
 					try
@@ -46,7 +46,7 @@ namespace DevPack.ScaleTests
 						}
 
 						Measure(api, workload, level, attempts, progress);
-						removeResources = level == ScaleLevel.All.Last();
+						removeResources = level == config.Levels.Last();
 					}
 					finally
 					{
@@ -58,7 +58,7 @@ namespace DevPack.ScaleTests
 				}
 			}
 
-			string archive = BundleWriter.Save(started, attempts, sampler.Samples, progress.Durations);
+			string archive = BundleWriter.Save(started, config.Levels, attempts, sampler.Samples, progress.Durations);
 			progress.Log($"Results saved: {archive}");
 			Console.WriteLine($"Scale results: {archive}");
 
@@ -67,6 +67,15 @@ namespace DevPack.ScaleTests
 			{
 				Assert.Fail($"{failed.Level} round {failed.Round}, {failed.Operation}: {failed.Error}");
 			}
+		}
+
+		private static IConnection CreateConnection(Config config)
+		{
+			var connection = ConnectionSettings.GetConnection(config.Host);
+			connection.Authenticate(config.Username, config.Password, config.Domain);
+			connection.Subscribe();
+
+			return connection;
 		}
 
 		private static void Measure(IMediaOpsPlanApi api, MediaOpsWorkload workload, ScaleLevel level, List<Attempt> attempts, RunProgress progress)
@@ -84,14 +93,6 @@ namespace DevPack.ScaleTests
 					progress.Log($"Measurements: {round}/{ScaleLevel.MeasuredRounds}");
 				}
 			}
-		}
-
-		private static string ReadKey(string name)
-		{
-			bool found = Keys.TryRetrieveKey(name, out string? value);
-			ScaleFailure.Require(found, $"Missing QAOps key: {name}.");
-
-			return value;
 		}
 	}
 }

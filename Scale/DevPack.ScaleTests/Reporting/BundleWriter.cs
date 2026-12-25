@@ -18,7 +18,7 @@ namespace DevPack.ScaleTests.Reporting
 		internal static string OutputDirectory { get; } = Directory.CreateDirectory(Path.Combine(
 			Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Skyline", "MediaOpsPlan", "Scale")).FullName;
 
-		internal static string Save(DateTime startedUtc, List<Attempt> attempts, List<object> samples, List<object> durations)
+		internal static string Save(DateTime startedUtc, ScaleLevel[] levels, List<Attempt> attempts, List<object> samples, List<object> durations)
 		{
 			var run = new
 			{
@@ -26,7 +26,7 @@ namespace DevPack.ScaleTests.Reporting
 				CommitSha = BuildMetadata("CommitSha"),
 				StartedUtc = startedUtc,
 				Environment.MachineName,
-				Levels = ScaleLevel.All,
+				Levels = levels,
 				RoundsPerLevel = ScaleLevel.MeasuredRounds,
 				Durations = durations,
 				Summaries = attempts.GroupBy(a => new { a.Level, a.Operation }).Select(Summarize),

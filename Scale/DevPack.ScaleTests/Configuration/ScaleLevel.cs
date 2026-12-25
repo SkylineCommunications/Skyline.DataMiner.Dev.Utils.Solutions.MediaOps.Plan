@@ -1,5 +1,7 @@
 namespace DevPack.ScaleTests.Configuration
 {
+	using Microsoft.Extensions.Configuration;
+
 	/// <summary>
 	/// Sets the dataset size and the resource node counts shared by jobs and workflows.
 	/// </summary>
@@ -62,5 +64,28 @@ namespace DevPack.ScaleTests.Configuration
 		public int WorkflowJobs => Jobs / 2;
 
 		public int[] NodeCounts { get; private set; } = [];
+
+		internal bool IsCustom => Name == "Custom";
+
+		internal static ScaleLevel Custom(IConfiguration configuration)
+		{
+			return new ScaleLevel()
+			{
+				Name = "Custom",
+				Resources = Int32.Parse(ValueOrOne(configuration, "SCALE_RESOURCES")),
+				Pools = Int32.Parse(ValueOrOne(configuration, "SCALE_POOLS")),
+				Workflows = Int32.Parse(ValueOrOne(configuration, "SCALE_WORKFLOWS")),
+				Jobs = Int32.Parse(ValueOrOne(configuration, "SCALE_JOBS")),
+				Capabilities = Int32.Parse(ValueOrOne(configuration, "SCALE_CAPABILITIES")),
+				Capacities = Int32.Parse(ValueOrOne(configuration, "SCALE_CAPACITIES")),
+				NodeCounts = ValueOrOne(configuration, "SCALE_NODE_COUNTS").Split(',').Select(Int32.Parse).ToArray(),
+			};
+		}
+
+		private static string ValueOrOne(IConfiguration configuration, string key)
+		{
+			string value = configuration[key] ?? String.Empty;
+			return String.IsNullOrWhiteSpace(value) ? "1" : value;
+		}
 	}
 }

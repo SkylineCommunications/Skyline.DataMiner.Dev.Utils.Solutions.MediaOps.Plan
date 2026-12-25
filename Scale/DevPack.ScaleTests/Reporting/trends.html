@@ -37,7 +37,8 @@
         table { width: 100%; border-spacing: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
         th, td { padding: .45rem .65rem; border-bottom: 1px solid #dce3eb; }
         thead { background: #e9f1f9; }
-        th:first-child, td.environment { text-align: left; }
+        th:first-child, td.environment, .workload { text-align: left; }
+        td.workload { white-space: pre-line; font-size: .875rem; min-width: 20rem; }
         td[rowspan] { font-weight: 600; }
         @media (max-width: 32rem) {
             body { margin: 1rem auto; }
@@ -63,11 +64,7 @@
     <main hidden>
         <div class="filters">
             <label>Operation<select id="operation"></select></label>
-            <label>Load<select id="load">
-                <option>Low</option>
-                <option>Medium</option>
-                <option selected>High</option>
-            </select></label>
+            <label>Load<select id="load"></select></label>
             <label>Statistic<select id="statistic">
                 <option value="min">Min</option>
                 <option value="average">Average</option>
@@ -91,7 +88,7 @@
         <h2>Commit <code id="sha"></code></h2>
         <div class="scroll">
             <table aria-label="Individual runs for the selected commit">
-                <thead><tr><th>Environment</th><th>Median of runs</th><th>Run start (UTC)</th><th id="metric"></th><th>Calls</th><th id="failed">Failed %</th></tr></thead>
+                <thead><tr><th>Environment</th><th>Median of runs</th><th>Run start (UTC)</th><th id="metric"></th><th>Calls</th><th id="failed">Failed %</th><th class="workload">Workload</th></tr></thead>
                 <tbody id="details"></tbody>
             </table>
         </div>
@@ -115,14 +112,14 @@
         }
 
         async function readRun(file) {
-            // Keep only the summaries. Raw calls and machine samples can be large.
-            const { environment, commitSha, startedUtc, summaries } = JSON.parse(await file.text());
+            // Leave the large raw calls and machine samples out of the trends view.
+            const { environment, commitSha, startedUtc, summaries, levels, roundsPerLevel } = JSON.parse(await file.text());
             const identified = [environment, commitSha, startedUtc].every(field => typeof field === 'string' && field.length);
             if (!identified || !Array.isArray(summaries) || !summaries.length) {
                 throw new Error('Missing environment, commit, timestamp or summaries.');
             }
 
-            return { environment, commitSha, startedUtc, summaries };
+            return { environment, commitSha, startedUtc, summaries, levels, roundsPerLevel };
         }
 
         function groupRuns(runs) {
@@ -164,6 +161,13 @@
                 return;
             }
 
+            const loads = new Set(runs.flatMap(run => run.summaries.map(s => s.level)));
+            load.replaceChildren(...Array.from(loads, name => new Option(name)));
+            load.labels[0].hidden = loads.size === 1;
+            if (loads.has('High')) {
+                load.value = 'High';
+            }
+
             const operations = new Set(runs.flatMap(run => run.summaries.map(s => s.operation)));
             operation.replaceChildren(...[...operations].sort().map(name => new Option(name)));
             if (operations.has('Booking.Confirmed')) {
@@ -194,7 +198,8 @@
         function point(runs, environment) {
             const values = runs.filter(run => run.environment === environment.name).map(run => {
                 const summary = run.summaries.find(s => s.level === load.value && s.operation === operation.value);
-                return { date: run.startedUtc, summary, value: summary?.[statistic.value] };
+                const level = run.levels?.find(item => item.name === load.value);
+                return { date: run.startedUtc, summary, value: summary?.[statistic.value], level, rounds: run.roundsPerLevel };
             });
 
             return { environment, values, value: median(values.map(run => run.value)) };
@@ -206,6 +211,19 @@
             }
 
             return statistic.value === 'failurePercent' ? `${value.toFixed(2)}%` : `${value.toFixed(3)} ms`;
+        }
+
+        function workload(level, rounds) {
+            if (!level) {
+                return '–';
+            }
+
+            return [
+                `${level.name} · Rounds: ${rounds} · Nodes: ${level.nodeCounts.join(' / ')}`,
+                `Resources: ${level.resources} · Pools: ${level.pools} · Workflows: ${level.workflows}`,
+                `Jobs: ${level.jobs} · From workflows: ${level.workflowJobs}`,
+                `Capabilities: ${level.capabilities} · Capacities: ${level.capacities}`
+            ].join('\n');
         }
 
         function inspect(index, points) {
@@ -233,6 +251,10 @@
                     if (statistic.value !== 'failurePercent') {
                         row.insertCell().textContent = run.summary?.failurePercent?.toFixed(2) ?? '–';
                     }
+
+                    const counts = row.insertCell();
+                    counts.className = 'workload';
+                    counts.textContent = workload(run.level, run.rounds);
                 }
             }
         }

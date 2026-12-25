@@ -1,6 +1,8 @@
 name: Plan Scale
 
 on:
+  schedule:
+    - cron: '0 22 * * *'
   workflow_dispatch:
     inputs:
       target_env:
@@ -8,6 +10,10 @@ on:
         type: environment
         required: true
         default: MediaOps RT
+      use_custom_scale:
+        description: Use custom scale
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,20 +22,28 @@ permissions:
 jobs:
   scale:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target_env: >-
+          ${{ fromJSON(github.event_name == 'schedule' && '["MediaOps RC", "MediaOps RT"]' ||
+              format('[{0}]', toJSON(inputs.target_env))) }}
     # RC runs can overlap. Other targets share a lock with Plan CICD.
     concurrency:
       group: >-
-        ${{ inputs.target_env == 'MediaOps RC' && format('mediaops-rc-run-{0}', github.run_id) ||
-            inputs.target_env == 'MediaOps RT' && 'mediaops-rt-regression' ||
-            format('mediaops-regression-{0}', inputs.target_env) }}
+        ${{ matrix.target_env == 'MediaOps RC' && format('mediaops-rc-run-{0}', github.run_id) ||
+            matrix.target_env == 'MediaOps RT' && 'mediaops-rt-regression' ||
+            format('mediaops-regression-{0}', matrix.target_env) }}
       cancel-in-progress: false
       queue: max
-    environment: ${{ inputs.target_env }}
+    environment: ${{ matrix.target_env }}
     env:
       PACKAGE_VERSION: ${{ format('0.{0}.{1}', github.run_number, github.run_attempt) }}
     steps:
       - uses: actions/checkout@v7
+        id: checkout
         with:
+          ref: ${{ github.event_name == 'schedule' && 'scale_testing' || github.sha }}
           persist-credentials: false
 
       - uses: actions/setup-dotnet@v6
@@ -44,7 +58,16 @@ jobs:
 
       - name: Build scale package
         env:
-          SCALE_ENVIRONMENT: ${{ inputs.target_env }}
+          SCALE_ENVIRONMENT: ${{ matrix.target_env }}
+          SCALE_COMMIT_SHA: ${{ steps.checkout.outputs.commit }}
+          USE_CUSTOM_SCALE: ${{ inputs.use_custom_scale || false }}
+          SCALE_RESOURCES: ${{ vars.SCALE_RESOURCES }}
+          SCALE_POOLS: ${{ vars.SCALE_POOLS }}
+          SCALE_WORKFLOWS: ${{ vars.SCALE_WORKFLOWS }}
+          SCALE_JOBS: ${{ vars.SCALE_JOBS }}
+          SCALE_CAPABILITIES: ${{ vars.SCALE_CAPABILITIES }}
+          SCALE_CAPACITIES: ${{ vars.SCALE_CAPACITIES }}
+          SCALE_NODE_COUNTS: ${{ vars.SCALE_NODE_COUNTS }}
           skyline__sdk__dataminertoken: ${{ secrets.SKYLINE__SDK__DATAMINERTOKEN }}
         run: >-
           dotnet build Scale/QAOpsScalePackage/QAOpsScalePackage.csproj -c Release
@@ -62,5 +85,5 @@ jobs:
             --testsuite-id $env:QAOPS_TEST_SUITE_ID `
             --configuration-id $env:QAOPS_CONFIGURATION_ID `
             --test-packages $package `
-            -tags "plan-scale-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" `
+            -tags "plan-scale-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT-${{ strategy.job-index }}" `
             --result-filepath "$env:RUNNER_TEMP/qaops-results.json"
