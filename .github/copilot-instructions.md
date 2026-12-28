@@ -11,9 +11,10 @@ For every code review, use [the code-review skill](skills/code-review/SKILL.md),
 - Apply the [skill-reference freshness check](skills/code-review/SKILL.md#skill-reference-freshness) on every PR. Verify links and factual guidance against source; distinguish drift introduced by the PR from pre-existing maintenance.
 - Check public API, serialized/persisted data, query, and adapter compatibility at affected boundaries. Do not assume application UI restrictions protect direct API callers.
 - Require meaningful automated coverage for every new or changed nontrivial/business behavior. Every bug fix must explain why existing tests missed it and close that exact gap.
+- **Leave test remarks for all new tests and behavior coverage changes, even without findings.**
 - **An immediate rerun of the same completed scope must produce zero new remarks.** Follow-ups verify fixes and review new semantic changes and their effects. New findings must be caused by those changes; do not reopen completed scope for previously missed issues.
 - Retrieve prior findings, replies, resolutions and reviewed-head SHAs through GitHub MCP. Keep unresolved findings in their original threads. Never repeat findings explicitly declined or resolved without a relevant fix; deduplicate by root cause and behavior. Missing history means incomplete verification.
-- Keep each finding to one short, actionable paragraph: location, trigger, consequence and smallest correction. Prefer existing helpers and root-cause fixes. Concision limits wording, never coverage or finding count. No actionable findings means no remarks.
+- Keep each finding to one short, actionable paragraph: location, trigger, consequence and smallest correction. Prefer existing helpers and root-cause fixes. Concision limits wording, never coverage or finding count.
 
 Review this repository's implementation and tests at the PR base/head. For current cross-repository context, use each repository's `main` or latest numeric `<major>.<minor>.X` branch, as shown in the [ownership map](skills/code-review/references/solution-map.md#ownership-across-repositories). For claims about a published package or deployed solution, [resolve its producing commit](skills/code-review/references/github-source.md).
 
