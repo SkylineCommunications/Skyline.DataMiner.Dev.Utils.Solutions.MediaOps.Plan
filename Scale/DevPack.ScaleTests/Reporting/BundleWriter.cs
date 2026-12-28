@@ -42,7 +42,7 @@ namespace DevPack.ScaleTests.Reporting
 				StartedUtc = startedUtc,
 				Environment.MachineName,
 				Levels = levels,
-				RoundsPerLevel = ScaleLevel.MeasuredRounds,
+				RoundsPerLevel = ScaleLevel.ParallelRuns * ScaleLevel.MeasuredRounds,
 				Durations = durations,
 				Summaries = attempts.GroupBy(a => new { a.Level, a.Operation }).Select(Summarize),
 				Attempts = attempts,

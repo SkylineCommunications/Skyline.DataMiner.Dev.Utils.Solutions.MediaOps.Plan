@@ -7,6 +7,7 @@ namespace DevPack.ScaleTests.Configuration
 	/// </summary>
 	internal sealed class ScaleLevel
 	{
+		internal const int ParallelRuns = 4;
 		internal const int MeasuredRounds = 200;
 		internal const int SlotMinutes = 10;
 

@@ -56,7 +56,7 @@ namespace DevPack.ScaleTests.Configuration
 
 		internal ScaleLevel[] Levels { get; } = ScaleLevel.All;
 
-		internal string Host { get; } = "https://mediaopsnewhelpers-skyline.on.dataminer.services/";
+		internal string Host { get; } = "localhost";
 
 		internal string Username { get; } = String.Empty;
 
