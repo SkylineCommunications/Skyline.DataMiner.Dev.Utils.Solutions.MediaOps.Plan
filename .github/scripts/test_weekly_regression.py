@@ -1,6 +1,7 @@
 import io
 import os
 from pathlib import Path
+import re
 import unittest
 from unittest.mock import call, patch
 
@@ -71,6 +72,38 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(jobs['rt_legacy']['if'], "${{ !cancelled() && needs.rt_source.result == 'success' }}")
         self.assertCountEqual(jobs['results']['needs'], ['rt_source', 'rc_source', *cases])
         self.assertEqual(jobs['results']['if'], '${{ !cancelled() }}')
+
+    @patch.object(weekly.time, 'sleep')
+    @patch.object(weekly, 'api')
+    def test_weekly_observer_outlasts_a_child_that_uses_the_whole_qaops_budget(self, api, sleep):
+        path = Path(__file__).resolve().parents[1] / 'workflows' / 'Plan-CICD.yml'
+        workflow = yaml.load(path.read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+        steps = workflow['jobs']['qaops_integration_tests']['steps']
+        command = next(step['run'] for step in steps if step.get('id') == 'qaops')
+        budget = int(re.search(r"'--timeout-in-seconds', '(\d+)'", command)[1])
+        # The jobs before and after QAOps took up to six minutes in recent weekly runs.
+        finished = budget + 10 * 60
+        api.side_effect = [{'run_attempt': 1, 'status': 'in_progress'},
+                           {'run_attempt': 1, 'status': 'completed', 'conclusion': 'success'}]
+        with patch.object(weekly.time, 'monotonic', side_effect=[0, 0, finished]):
+            self.assertEqual(weekly.wait_for_attempt('actions/runs/1', 1), 'success')
+
+    def test_pushes_to_approved_main_and_rc_prs_start_rechecked_regression(self):
+        workflows = Path(__file__).resolve().parents[1] / 'workflows'
+        cicd = yaml.load((workflows / 'Plan-CICD.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)['jobs']
+        validation = cicd['tag_branch_validation']
+        approval = next(step for step in validation['steps'] if step.get('id') == 'pr_approval')
+        for guard in ("github.event.action == 'synchronize'", '!github.event.pull_request.draft',
+                      'github.event.pull_request.head.repo.full_name == github.repository',
+                      "steps.regression_environment.outputs.environment != ''"):
+            self.assertIn(guard, approval['if'])
+        self.assertIn("steps.pr_approval.outputs.result == 'true'", validation['outputs']['integration_required'])
+        legacy = yaml.load((workflows / 'Plan-Regression.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)['jobs']
+        rechecks = [step for job in (*cicd.values(), *legacy.values()) for step in job.get('steps', [])
+                    if step.get('name', '').startswith('Recheck PR approval')]
+        self.assertEqual(len(rechecks), 2)
+        for step in rechecks:
+            self.assertIn("github.event_name == 'pull_request'", step['if'])
 
 
 @patch.dict(os.environ, REPO_ENV)
