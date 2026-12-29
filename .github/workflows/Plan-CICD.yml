@@ -362,7 +362,6 @@ jobs:
 
       - name: Run QAOps and wait for results
         id: qaops
-        timeout-minutes: 360
         env:
           QAOPS_TOKEN: ${{ secrets.QAOPS_TOKEN }}
           QAOPS_TEST_SUITE_ID: ${{ vars.QAOPS_TEST_SUITE_ID }}
@@ -378,7 +377,8 @@ jobs:
             '--testsuite-id', $env:QAOPS_TEST_SUITE_ID,
             '--configuration-id', $env:QAOPS_CONFIGURATION_ID,
             '--test-packages', $env:TEST_PACKAGE,
-            '--timeout-in-seconds', '21000',
+            # Plan Weekly waits 345 minutes for the whole run, including the jobs before and after QAOps.
+            '--timeout-in-seconds', '19800',
             '-tags', "gha-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT",
             '--result-filepath', "$env:RUNNER_TEMP/qaops-results.json"
           )) { $startInfo.ArgumentList.Add($argument) }
