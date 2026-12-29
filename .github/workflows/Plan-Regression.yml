@@ -111,22 +111,36 @@ jobs:
           }
           "path=$($packages[0].FullName)" >> $env:GITHUB_OUTPUT
 
-      - name: Verify approval still covers the current PR head and target
-        if: github.event_name == 'pull_request_review'
+      - name: Recheck PR approval before deploying
+        if: github.event_name == 'pull_request_review' || github.event_name == 'pull_request'
         uses: actions/github-script@v8
         with:
           script: |
             const { owner, repo } = context.repo;
             const pull_number = context.payload.pull_request.number;
             const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number });
-            const { data: review } = await github.rest.pulls.getReview({
-              owner, repo, pull_number, review_id: context.payload.review.id
-            });
-            if (pr.state !== 'open' || pr.draft || pr.base.ref !== context.payload.pull_request.base.ref ||
-                pr.head.repo.full_name !== `${owner}/${repo}` ||
-                pr.head.sha !== context.payload.pull_request.head.sha || review.state !== 'APPROVED' ||
-                review.commit_id !== pr.head.sha) {
-              throw new Error('PR approval is no longer valid for the current head or target. Approve the latest commit to run regression.');
+            let approved;
+            if (context.eventName === 'pull_request_review') {
+              const { data: review } = await github.rest.pulls.getReview({
+                owner, repo, pull_number, review_id: context.payload.review.id
+              });
+              approved = pr.head.sha === context.payload.pull_request.head.sha && review.state === 'APPROVED' &&
+                review.commit_id === pr.head.sha;
+            } else {
+              // Each push tests its own revision, so a newer push doesn't make this run ineligible.
+              // GitHub lists reviews oldest first. Comments don't replace an approval or a request for changes.
+              const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number, per_page: 100 });
+              const latestStates = new Map();
+              for (const review of reviews) {
+                if (review.user && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) {
+                  latestStates.set(review.user.id, review.state);
+                }
+              }
+              approved = [...latestStates.values()].includes('APPROVED');
+            }
+            if (!approved || pr.state !== 'open' || pr.draft || pr.head.repo.full_name !== `${owner}/${repo}` ||
+                pr.base.ref !== context.payload.pull_request.base.ref) {
+              throw new Error('The PR or its approval changed and this run is no longer eligible for regression.');
             }
 
       - name: Volatile upload and deploy regression package

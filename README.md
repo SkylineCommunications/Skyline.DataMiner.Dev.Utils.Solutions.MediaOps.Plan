@@ -43,10 +43,9 @@ External resources:
 
 | Trigger | Live regression | Skyline CICD and NuGet publishing |
 | --- | --- | --- |
-| PR targeting any branch | None | None |
-| Current-head PR approval targeting `main`[^approval] | `MediaOps RT` | None |
-| Current-head PR approval targeting a `*.*.X` branch[^approval] | `MediaOps RC` | None |
-| Other current-head approvals | None | None |
+| Current-head approval or push to an approved PR targeting `main`[^approval] | `MediaOps RT` | None |
+| Current-head approval or push to an approved PR targeting a `*.*.X` branch[^approval] | `MediaOps RC` | None |
+| Other PR events or targets | None | None |
 | Manual **Plan CICD** run | The `target_env` input | None |
 | Sunday at 01:00 UTC or manual **Plan Weekly** run | `MediaOps RT`: QAOps then legacy; `MediaOps RC`: QAOps only | None |
 | Push to `main` or `*.*.X`, including a merge | None | Skyline CICD build only |
@@ -54,7 +53,7 @@ External resources:
 | Push of another prerelease tag | `MediaOps RC` | Skyline CICD builds and publishes to GitHub Packages after regression passes |
 | Push of a stable release tag[^stable-tag] | `MediaOps RC` | Skyline CICD builds and publishes to nuget.org after regression passes |
 
-[^approval]: Regression requires a non-draft PR from this repository and an approval for its current head commit. The selected backend rechecks the head, target branch, and approval before submitting or deploying the package.
+[^approval]: PR regression requires an open, non-draft PR from this repository. An approval starts regression on the current head; each subsequent push runs regression while an approval remains active. The selected backend rechecks the PR, its target branch, and the approval before submitting or deploying the package. Each run tests the test-merge commit for its own event.
 
 [^stable-tag]: The tagged commit must be contained in the matching `<major>.<minor>.X` branch. It can be the branch head or an earlier commit on that branch.
 
