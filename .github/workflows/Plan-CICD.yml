@@ -67,6 +67,9 @@ jobs:
         working-directory: .github/scripts
         run: python -m unittest -v test_weekly_regression
 
+      - name: Test PR regression approval
+        run: node --test .github/scripts/test_regression_approval.cjs
+
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2.0.0
 
@@ -107,12 +110,16 @@ jobs:
       (github.event_name == 'pull_request_review' && github.event.review.state == 'approved' &&
        !github.event.pull_request.draft && github.event.review.commit_id == github.event.pull_request.head.sha)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       regression_environment: ${{ steps.regression_environment.outputs.environment }}
       integration_backend: ${{ steps.regression_environment.outputs.backend }}
       integration_required: >-
         ${{ (github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-alpha')) ||
             github.event_name == 'workflow_dispatch' ||
+            steps.pr_approval.outputs.result == 'true' ||
             (github.event_name == 'pull_request_review' && github.event.review.state == 'approved' &&
              !github.event.pull_request.draft && github.event.review.commit_id == github.event.pull_request.head.sha &&
              steps.regression_environment.outputs.environment != '' &&
@@ -179,7 +186,7 @@ jobs:
             environment="${TARGET_ENV:-MediaOps RT}"
           elif [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF_TYPE" == "tag" ]]; then
             environment="MediaOps RC"
-          elif [[ "$GITHUB_EVENT_NAME" == "pull_request_review" ]]; then
+          elif [[ "$GITHUB_EVENT_NAME" == "pull_request_review" || "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
             if [[ "$PR_BASE_REF" == "main" ]]; then
               environment="MediaOps RT"
             elif [[ "$PR_BASE_REF" == *.*.X && "$PR_BASE_REF" != */* ]]; then
@@ -198,6 +205,26 @@ jobs:
             *) backend="invalid" ;;
           esac
           echo "backend=$backend" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout PR approval script
+        id: approval_checkout
+        if: >-
+          github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+          !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository &&
+          steps.regression_environment.outputs.environment != ''
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Check for an active PR approval
+        id: pr_approval
+        if: steps.approval_checkout.outcome == 'success'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const hasRegressionApproval = require('./.github/scripts/regression_approval.cjs');
+            return hasRegressionApproval(github, context);
 
   nuget_validation:
     name: Validate NuGets
@@ -303,26 +330,19 @@ jobs:
           if ($packages.Count -ne 1) { throw "Expected one $projectName.$env:PACKAGE_VERSION.dmtest; found $($packages.Count)" }
           "path=$($packages[0].FullName)" >> $env:GITHUB_OUTPUT
 
-      - name: Verify approval still covers the current PR head and target
-        if: github.event_name == 'pull_request_review'
+      - name: Recheck PR approval before submitting to QAOps
+        if: github.event_name == 'pull_request_review' || github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
           script: |
-            const { owner, repo } = context.repo;
-            const pull_number = context.payload.pull_request.number;
-            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number });
-            const { data: review } = await github.rest.pulls.getReview({
-              owner, repo, pull_number, review_id: context.payload.review.id
-            });
-            if (pr.state !== 'open' || pr.draft || pr.base.ref !== context.payload.pull_request.base.ref ||
-                pr.head.repo.full_name !== `${owner}/${repo}` ||
-                pr.head.sha !== context.payload.pull_request.head.sha || review.state !== 'APPROVED' ||
-                review.commit_id !== pr.head.sha) {
-              throw new Error('PR approval is no longer valid for the current head or target. Approve the latest commit to run regression.');
+            const hasRegressionApproval = require('./.github/scripts/regression_approval.cjs');
+            if (!await hasRegressionApproval(github, context)) {
+              core.setFailed('The PR or its approval changed and this run is no longer eligible for regression.');
             }
 
       - name: Run QAOps and wait for results
         id: qaops
+        timeout-minutes: 360
         env:
           QAOPS_TOKEN: ${{ secrets.QAOPS_TOKEN }}
           QAOPS_TEST_SUITE_ID: ${{ vars.QAOPS_TEST_SUITE_ID }}
@@ -338,6 +358,7 @@ jobs:
             '--testsuite-id', $env:QAOPS_TEST_SUITE_ID,
             '--configuration-id', $env:QAOPS_CONFIGURATION_ID,
             '--test-packages', $env:TEST_PACKAGE,
+            '--timeout-in-seconds', '21000',
             '-tags', "gha-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT",
             '--result-filepath', "$env:RUNNER_TEMP/qaops-results.json"
           )) { $startInfo.ArgumentList.Add($argument) }
