@@ -9,11 +9,6 @@ namespace DevPack.ScaleTests.Reporting
 	/// </summary>
 	internal static class FailureDetails
 	{
-		internal static string Describe(Exception exception)
-		{
-			return DescribeServerError(exception) ?? $"{exception.GetType().Name}: {exception.Message}";
-		}
-
 		internal static string? DescribeServerError(Exception exception)
 		{
 			var details = new List<string>();

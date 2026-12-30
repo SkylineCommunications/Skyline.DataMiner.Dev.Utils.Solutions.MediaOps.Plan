@@ -1,7 +1,6 @@
 namespace DevPack.ScaleTests.Measurements
 {
 	using DevPack.ScaleTests.Configuration;
-	using DevPack.ScaleTests.Reporting;
 
 	using Skyline.DataMiner.Net.Helper;
 	using Skyline.DataMiner.Net.Messages.SLDataGateway;
@@ -35,40 +34,36 @@ namespace DevPack.ScaleTests.Measurements
 		internal Job[] ReadJobs(IReadOnlyCollection<Guid> jobIds)
 		{
 			int requested = jobIds.Count;
-			string input = $"Requested jobs: {requested}";
-			var jobs = Measure("Jobs.Read (batch)", input,
+			var jobs = Measure("Jobs.Read (batch)",
 				() => jobIds.Batch(JobReadBatchSize).SelectMany(ids => api.Jobs.Read(ids)).ToArray(), out var timing);
 
-			Record(timing, input, $"Returned jobs: {jobs.Length}", jobs.Length == requested,
+			Record(timing, $"Requested jobs: {requested}", $"Returned jobs: {jobs.Length}", jobs.Length == requested,
 				$"Expected {requested} seeded jobs, received {jobs.Length}.");
 			return jobs;
 		}
 
 		internal Resource[] ReadResources(IReadOnlyCollection<Guid> resourceIds)
 		{
-			string input = $"Requested resources: {resourceIds.Count}";
-			var resources = Measure("Resources.Read", input, () => api.Resources.Read(resourceIds).ToArray(), out var timing);
+			var resources = Measure("Resources.Read", () => api.Resources.Read(resourceIds).ToArray(), out var timing);
 
-			Record(timing, input, $"Returned resources: {resources.Length}",
+			Record(timing, $"Requested resources: {resourceIds.Count}", $"Returned resources: {resources.Length}",
 				resources.Length == resourceIds.Count);
 			return resources;
 		}
 
 		internal ResourcePool ReadResourcePool(Guid id)
 		{
-			string input = $"Pool ID: {id}";
-			var pool = Measure("ResourcePools.Read", input, () => api.ResourcePools.Read(id), out var timing);
+			var pool = Measure("ResourcePools.Read", () => api.ResourcePools.Read(id), out var timing);
 
-			Record(timing, input, pool == null ? "No pool returned" : $"Pool: {pool.Name}", pool != null);
+			Record(timing, $"Pool ID: {id}", pool == null ? "No pool returned" : $"Pool: {pool.Name}", pool != null);
 			return pool!;
 		}
 
 		internal Resource[] GetResourcesInPool(ResourcePool pool)
 		{
-			string input = $"Pool: {pool.Name}";
-			var resources = Measure("Resources.GetResourcesInPool", input, () => api.Resources.GetResourcesInPool(pool).ToArray(), out var timing);
+			var resources = Measure("Resources.GetResourcesInPool", () => api.Resources.GetResourcesInPool(pool).ToArray(), out var timing);
 
-			Record(timing, input, $"Returned resources: {resources.Length}");
+			Record(timing, $"Pool: {pool.Name}", $"Returned resources: {resources.Length}");
 			return resources;
 		}
 
@@ -78,11 +73,11 @@ namespace DevPack.ScaleTests.Measurements
 			{
 				Filter = ResourceExposers.ResourcePoolIds.Contains(pool.Id),
 			};
-			string input = $"Pool: {pool.Name}\nStart: {start:O}\nEnd: {end:O}\nExpected resources: {expectedIds.Count}";
-			var eligible = Measure("Resources.GetEligibleResources", input,
+			var eligible = Measure("Resources.GetEligibleResources",
 				() => api.Resources.GetEligibleResources(request).EligibleResources.Select(item => item.Resource.Id).ToArray(), out var timing);
 
 			int matched = expectedIds.Count(eligible.Contains);
+			string input = $"Pool: {pool.Name}\nStart: {start:O}\nEnd: {end:O}\nExpected resources: {expectedIds.Count}";
 			string output = $"Eligible resources: {eligible.Length}\nMatched expected resources: {matched}";
 			Record(timing, input, output, matched == expectedIds.Count);
 			return eligible;
@@ -90,29 +85,26 @@ namespace DevPack.ScaleTests.Measurements
 
 		internal Workflow[] ReadCompleteWorkflows()
 		{
-			const string input = "State: Complete";
 			var complete = WorkflowExposers.State.Equal(WorkflowState.Complete);
-			var workflows = Measure("Workflows.Read", input, () => api.Workflows.Read(complete).ToArray(), out var timing);
+			var workflows = Measure("Workflows.Read", () => api.Workflows.Read(complete).ToArray(), out var timing);
 
-			Record(timing, input, $"Returned workflows: {workflows.Length}");
+			Record(timing, "State: Complete", $"Returned workflows: {workflows.Length}");
 			return workflows;
 		}
 
 		internal JobSettings GetJobSettings()
 		{
-			const string input = "No arguments";
-			var settings = Measure("GlobalSettings.GetJobSettings", input, () => api.GlobalSettings.GetJobSettings(), out var timing);
+			var settings = Measure("GlobalSettings.GetJobSettings", () => api.GlobalSettings.GetJobSettings(), out var timing);
 
 			string output = settings == null ? "No settings returned" : $"Key prefix: {settings.KeyPrefix}\nDesired job state: {settings.DesiredJobState}";
-			Record(timing, input, output, settings != null);
+			Record(timing, "No arguments", output, settings != null);
 			return settings!;
 		}
 
-		internal Job CreateJob(Job job, IJobsRepository jobCreator)
+		internal Job CreateJob(Job job)
 		{
 			string input = DescribeJob(job);
-			// Sharing this repository keeps normal job-key allocation under one Plan client's lock.
-			var draft = Measure("Jobs.Create", input, () => jobCreator.Create(job), out var timing);
+			var draft = Measure("Jobs.Create", () => api.Jobs.Create(job), out var timing);
 
 			Record(timing, input, DescribeJob(draft), draft != null);
 			return draft!;
@@ -121,7 +113,7 @@ namespace DevPack.ScaleTests.Measurements
 		internal Job SaveJobAsTentative(Job job)
 		{
 			string input = DescribeJob(job);
-			var tentative = Measure("Jobs.SaveAsTentative", input, () => api.Jobs.SaveAsTentative(job), out var timing);
+			var tentative = Measure("Jobs.SaveAsTentative", () => api.Jobs.SaveAsTentative(job), out var timing);
 
 			Record(timing, input, DescribeJob(tentative), tentative?.State == JobState.Tentative);
 			return tentative!;
@@ -130,7 +122,7 @@ namespace DevPack.ScaleTests.Measurements
 		internal Job ConfirmJob(Job job)
 		{
 			string input = DescribeJob(job);
-			var confirmed = Measure("Jobs.Confirm", input, () => api.Jobs.Confirm(job), out var timing);
+			var confirmed = Measure("Jobs.Confirm", () => api.Jobs.Confirm(job), out var timing);
 
 			Record(timing, input, DescribeJob(confirmed), confirmed?.State == JobState.Confirmed);
 			return confirmed!;
@@ -138,10 +130,9 @@ namespace DevPack.ScaleTests.Measurements
 
 		internal Job ReadConfirmedJob(Guid id)
 		{
-			string input = $"Job ID: {id}";
-			var job = Measure("Jobs.Read", input, () => api.Jobs.Read(id), out var timing);
+			var job = Measure("Jobs.Read", () => api.Jobs.Read(id), out var timing);
 
-			Record(timing, input, DescribeJob(job), job?.State == JobState.Confirmed);
+			Record(timing, $"Job ID: {id}", DescribeJob(job), job?.State == JobState.Confirmed);
 			return job!;
 		}
 
@@ -150,22 +141,11 @@ namespace DevPack.ScaleTests.Measurements
 			return job == null ? "No job returned" : $"Job: {job.Name} ({job.State})";
 		}
 
-		private T Measure<T>(string operation, string input, Func<T> action, out PerformanceData timing)
+		private T Measure<T>(string operation, Func<T> action, out PerformanceData timing)
 		{
-			var tracker = new PerformanceTracker(parent, "Plan", operation);
+			using var tracker = new PerformanceTracker(parent, "Plan", operation);
 			timing = tracker.TrackedMethod;
-			try
-			{
-				using (tracker)
-				{
-					return action();
-				}
-			}
-			catch (Exception exception)
-			{
-				attempts.Add(new Attempt(level, round, timing, input, String.Empty, FailureDetails.Describe(exception)));
-				throw;
-			}
+			return action();
 		}
 
 		private void Record(PerformanceData timing, string input, string output, bool succeeded = true, string? failureMessage = null)

@@ -1,6 +1,6 @@
 namespace DevPack.ScaleTests.Measurements
 {
-	using DevPack.ScaleTests.Reporting;
+	using DevPack.ScaleTests.Configuration;
 	using DevPack.ScaleTests.ScaleUp;
 
 	using Skyline.DataMiner.Solutions.MediaOps.Plan.API;
@@ -12,19 +12,14 @@ namespace DevPack.ScaleTests.Measurements
 	internal sealed class BookingRound
 	{
 		private readonly IMediaOpsPlanApi api;
-		private readonly IJobsRepository jobCreator;
 		private readonly PerformanceTracker measurement;
 		private readonly List<Attempt> attempts;
-		private readonly Action<Guid, Exception> deferDeletion;
 
-		internal BookingRound(IMediaOpsPlanApi api, IJobsRepository jobCreator, PerformanceTracker measurement, List<Attempt> attempts,
-			Action<Guid, Exception> deferDeletion)
+		internal BookingRound(IMediaOpsPlanApi api, PerformanceTracker measurement, List<Attempt> attempts)
 		{
 			this.api = api;
-			this.jobCreator = jobCreator;
 			this.measurement = measurement;
 			this.attempts = attempts;
-			this.deferDeletion = deferDeletion;
 		}
 
 		internal void Run(string level, int round, BookingSelection selection, IReadOnlyCollection<Guid> jobIds)
@@ -34,7 +29,7 @@ namespace DevPack.ScaleTests.Measurements
 				var calls = new MeasuredPlanCalls(api, measurement, attempts, level, round);
 				calls.ReadJobs(jobIds);
 			}
-			catch (Exception)
+			catch (ScaleFailure)
 			{
 				// The read attempt already recorded the failure. Continue with the separate booking measurement.
 			}
@@ -58,39 +53,27 @@ namespace DevPack.ScaleTests.Measurements
 					SelectResources(calls, selection);
 					job = PrepareJob(calls, selection, name);
 
-					var draft = calls.CreateJob(job, jobCreator);
+					var draft = calls.CreateJob(job);
 					var tentative = calls.SaveJobAsTentative(draft);
 					calls.ConfirmJob(tentative);
 					readback = calls.ReadConfirmedJob(job.Id);
 				}
 			}
-			catch (Exception exception)
+			catch (ScaleFailure exception)
 			{
-				error = FailureDetails.Describe(exception);
+				error = exception.Message;
 			}
 			finally
 			{
 				if (job != null)
 				{
-					DeleteJob(job.Id);
+					api.Jobs.Delete(job.Id, new JobDeleteOptions { ForceDelete = true });
 				}
 			}
 
 			string input = $"Job: {name}\nWorkflow ID: {selection.WorkflowId}\nResources: {selection.ResourceIds.Length}\nStart: {selection.Start:O}\nEnd: {selection.End:O}";
 			string output = readback == null ? "No confirmed job read back" : $"Job: {readback.Name} ({readback.State})";
 			attempts.Add(new Attempt(level, round, booking.TrackedMethod, input, output, error));
-		}
-
-		private void DeleteJob(Guid id)
-		{
-			try
-			{
-				api.Jobs.Delete(id, new JobDeleteOptions { ForceDelete = true });
-			}
-			catch (Exception exception)
-			{
-				deferDeletion(id, exception);
-			}
 		}
 
 		private static void SelectResources(MeasuredPlanCalls calls, BookingSelection selection)
