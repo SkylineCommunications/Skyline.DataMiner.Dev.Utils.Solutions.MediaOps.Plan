@@ -13,6 +13,7 @@ namespace DevPack.ScaleTests.ScaleUp
 		private const string CapabilityValue = "Available";
 		private const int CapacityValue = 10;
 		private const int BatchSize = 100;
+		private const int BookingWindowMinutes = ScaleLevel.ParallelRuns * ScaleLevel.SlotMinutes;
 
 		private readonly IMediaOpsPlanApi api;
 		private readonly IArtifactWriter writer;
@@ -229,9 +230,14 @@ namespace DevPack.ScaleTests.ScaleUp
 
 		private void AddJobs(ScaleLevel level)
 		{
-			// Standard loads reserve the workflow resources for the measured slot.
+			// Direct jobs can still overlap measurements because they use other resources in the standard loads.
+			var bookingEnd = bookingStart.AddMinutes(BookingWindowMinutes);
 			var fromWorkflow = Enumerable.Range(0, level.Jobs)
-				.Where(index => JobStart(index, level) != bookingStart)
+				.Where(index =>
+				{
+					var start = JobStart(index, level);
+					return start < bookingStart || start >= bookingEnd;
+				})
 				.OrderBy(_ => random.Next())
 				.Take(level.WorkflowJobs)
 				.ToHashSet();
@@ -272,9 +278,9 @@ namespace DevPack.ScaleTests.ScaleUp
 		{
 			if (level.IsCustom)
 			{
-				// Custom jobs can share the same resource. Skip the measured booking's slot.
+				// Custom jobs can reuse the workflow resources, so keep the entire measurement window free.
 				var start = day.AddMinutes(index * ScaleLevel.SlotMinutes);
-				return start < bookingStart ? start : start.AddMinutes(ScaleLevel.SlotMinutes);
+				return start < bookingStart ? start : start.AddMinutes(BookingWindowMinutes);
 			}
 
 			int slots = 24 * 60 / ScaleLevel.SlotMinutes;
