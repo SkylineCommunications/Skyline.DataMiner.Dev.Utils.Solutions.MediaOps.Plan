@@ -19,7 +19,7 @@
         select { display: block; width: 100%; min-width: 9rem; margin-top: .25rem; color: inherit; background: white; font-weight: 400; }
         select:hover { border-color: #075994; background: #f1f7fc; }
         button:focus-visible, select:focus-visible { outline: 2px solid #075994; outline-offset: 2px; }
-        figure { margin: 0; border: 1px solid #dce3eb; border-radius: .5rem; padding: 1rem; }
+        figure { margin: 1.2rem 0 0; border: 1px solid #dce3eb; border-radius: .5rem; padding: 1rem; }
         figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .6rem; font-weight: 600; }
         #legend, figure p { font-size: .875rem; }
         #legend { gap: .4rem 1rem; }
@@ -77,6 +77,13 @@
                 <option value="failurePercent">Failure rate</option>
             </select></label>
         </div>
+        <h2>Group configurations</h2>
+        <div class="scroll">
+            <table class="configurations" aria-label="Configurations for the selected load">
+                <thead><tr><th>Group</th><th>Commit</th><th>Environment</th><th>Host</th><th>Parallel runs</th><th>Load</th><th>Resources</th><th>Pools</th><th>Workflows</th><th>Jobs</th><th>From workflows</th><th>Nodes</th><th>Capabilities</th><th>Capacities</th><th>Rounds</th></tr></thead>
+                <tbody id="configurations"></tbody>
+            </table>
+        </div>
         <figure>
             <figcaption><span id="axis"></span><span id="legend"></span></figcaption>
             <div class="graph">
@@ -88,13 +95,6 @@
             <p>Groups are numbered by first run for the selected load. Each point is the median of the selected statistic across runs in that group.</p>
             <p>Hover, focus or tap a group to inspect its runs. Missing durations are excluded.</p>
         </figure>
-        <h2>Group configurations</h2>
-        <div class="scroll">
-            <table class="configurations" aria-label="Configurations for the selected load">
-                <thead><tr><th>Group</th><th>Commit</th><th>Environment</th><th>Host</th><th>Parallel runs</th><th>Load</th><th>Resources</th><th>Pools</th><th>Workflows</th><th>Jobs</th><th>From workflows</th><th>Nodes</th><th>Capabilities</th><th>Capacities</th><th>Rounds</th></tr></thead>
-                <tbody id="configurations"></tbody>
-            </table>
-        </div>
         <h2>Group <span id="group-number"></span> · Commit <code id="sha"></code></h2>
         <div class="scroll">
             <table aria-label="Individual runs for the selected group">

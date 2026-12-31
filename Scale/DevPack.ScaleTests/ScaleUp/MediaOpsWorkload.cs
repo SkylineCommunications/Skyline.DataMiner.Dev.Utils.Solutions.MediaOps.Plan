@@ -176,11 +176,25 @@ namespace DevPack.ScaleTests.ScaleUp
 		private void AddResources(ScaleLevel level)
 		{
 			var batch = new List<Resource>();
+			var retained = resources.ToLookup(resource => resource.ResourcePoolIds.Single());
+			int[] poolSizes = poolIds.Select(id => retained[id].Count()).ToArray();
 			int largestWorkflow = level.NodeCounts.Max();
+
 			while (resources.Count < level.Resources)
 			{
-				// Keep enough members together for the largest workflow before spreading the rest.
-				int poolIndex = resources.Count < largestWorkflow ? 0 : resources.Count % poolIds.Count;
+				int poolIndex;
+				if (retained.Count == 0)
+				{
+					// Keep enough members together for the largest workflow on the initial load.
+					poolIndex = resources.Count < largestWorkflow ? 0 : resources.Count % poolIds.Count;
+				}
+				else
+				{
+					// Fill the smallest pools first without moving any retained resources.
+					poolIndex = Array.IndexOf(poolSizes, poolSizes.Min());
+					poolSizes[poolIndex]++;
+				}
+
 				var pool = poolIds[poolIndex];
 				var capability = capabilityIds[resources.Count % capabilityIds.Count];
 				var capacity = capacityIds[resources.Count % capacityIds.Count];
@@ -243,8 +257,7 @@ namespace DevPack.ScaleTests.ScaleUp
 				.Take(level.WorkflowJobs)
 				.ToHashSet();
 
-			var assigned = Bookings.SelectMany(booking => booking.ResourceIds).ToHashSet();
-			var directResources = new Queue<Resource>(resources.Where(resource => level.IsCustom || !assigned.Contains(resource.Id)));
+			var directResources = GetDirectJobResources(level);
 			var batch = new List<Job>();
 			for (int index = 0; index < level.Jobs; index++)
 			{
@@ -273,6 +286,24 @@ namespace DevPack.ScaleTests.ScaleUp
 			}
 
 			log($"Jobs created from workflows: {fromWorkflow.Count}/{level.Jobs}");
+		}
+
+		private Queue<Resource> GetDirectJobResources(ScaleLevel level)
+		{
+			if (level.IsCustom)
+			{
+				return new Queue<Resource>(resources);
+			}
+
+			// Interleave pools so overlapping jobs don't consume one pool's resources first.
+			var assigned = Bookings.SelectMany(booking => booking.ResourceIds).ToHashSet();
+			var available = resources.Where(resource => !assigned.Contains(resource.Id))
+				.GroupBy(resource => resource.ResourcePoolIds.Single())
+				.SelectMany(pool => pool.Select((resource, index) => new { Resource = resource, Index = index }))
+				.OrderBy(member => member.Index)
+				.Select(member => member.Resource);
+
+			return new Queue<Resource>(available);
 		}
 
 		private DateTime JobStart(int index, ScaleLevel level)
