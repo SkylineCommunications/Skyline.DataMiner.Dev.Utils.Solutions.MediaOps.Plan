@@ -28,15 +28,18 @@
         .graph { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
         svg { display: block; font-size: 13px; color: #475970; font-variant-numeric: tabular-nums; }
         text { fill: currentColor; }
-        .commit { cursor: pointer; outline: none; }
-        .commit rect { fill: transparent; }
-        .commit.active rect { fill: #edf5fc; }
-        .commit.active text { font-weight: 700; fill: #075994; }
-        .commit:focus-visible rect { stroke: #075994; stroke-width: 2; }
+        .group { cursor: pointer; outline: none; }
+        .group rect { fill: transparent; }
+        .group.active rect, #configurations .active { fill: #edf5fc; background: #edf5fc; }
+        .group.active text { font-weight: 700; fill: #075994; }
+        .group:focus-visible rect { stroke: #075994; stroke-width: 2; }
         code { font-size: .9rem; overflow-wrap: anywhere; }
         table { width: 100%; border-spacing: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
         th, td { padding: .45rem .65rem; border-bottom: 1px solid #dce3eb; }
         thead { background: #e9f1f9; }
+        .configurations { font-size: .875rem; }
+        .configurations th, .configurations td { padding: .45rem .4rem; }
+        .configurations th { white-space: normal; }
         th:first-child, td.environment, .workload { text-align: left; }
         td.workload { white-space: pre-line; font-size: .875rem; min-width: 20rem; }
         td[rowspan] { font-weight: 600; }
@@ -79,15 +82,22 @@
             <div class="graph">
                 <svg id="scale" width="65" height="300" aria-hidden="true"></svg>
                 <div id="plot" class="scroll">
-                    <svg id="chart" height="300" aria-label="Performance by commit"></svg>
+                    <svg id="chart" height="300" aria-label="Performance by group number"></svg>
                 </div>
             </div>
-            <p>Commits are ordered by first run. Each point is the median of the selected statistic across runs on that environment.</p>
-            <p>Hover, focus or tap a commit to inspect its runs. Missing durations are excluded.</p>
+            <p>Groups are numbered by first run for the selected load. Each point is the median of the selected statistic across runs in that group.</p>
+            <p>Hover, focus or tap a group to inspect its runs. Missing durations are excluded.</p>
         </figure>
-        <h2>Commit <code id="sha"></code></h2>
+        <h2>Group configurations</h2>
         <div class="scroll">
-            <table aria-label="Individual runs for the selected commit">
+            <table class="configurations" aria-label="Configurations for the selected load">
+                <thead><tr><th>Group</th><th>Commit</th><th>Environment</th><th>Host</th><th>Parallel runs</th><th>Load</th><th>Resources</th><th>Pools</th><th>Workflows</th><th>Jobs</th><th>From workflows</th><th>Nodes</th><th>Capabilities</th><th>Capacities</th><th>Rounds</th></tr></thead>
+                <tbody id="configurations"></tbody>
+            </table>
+        </div>
+        <h2>Group <span id="group-number"></span> · Commit <code id="sha"></code></h2>
+        <div class="scroll">
+            <table aria-label="Individual runs for the selected group">
                 <thead><tr><th>Environment</th><th>Median of runs</th><th>Run start (UTC)</th><th id="metric"></th><th>Calls</th><th id="failed">Failed %</th><th class="workload">Workload</th></tr></thead>
                 <tbody id="details"></tbody>
             </table>
@@ -101,7 +111,8 @@
         const scale = document.getElementById('scale');
         const plot = document.getElementById('plot');
         const chart = document.getElementById('chart');
-        const commits = new Map();
+        const configurations = document.getElementById('configurations');
+        let groups = [];
         let environments = [];
         let selected = 0;
 
@@ -113,28 +124,64 @@
 
         async function readRun(file) {
             // Leave the large raw calls and machine samples out of the trends view.
-            const { environment, commitSha, startedUtc, summaries, levels, roundsPerLevel } = JSON.parse(await file.text());
+            const { environment, commitSha, host, parallelRuns, startedUtc, summaries, levels, roundsPerLevel } = JSON.parse(await file.text());
             const identified = [environment, commitSha, startedUtc].every(field => typeof field === 'string' && field.length);
             if (!identified || !Array.isArray(summaries) || !summaries.length) {
                 throw new Error('Missing environment, commit, timestamp or summaries.');
             }
 
-            return { environment, commitSha, startedUtc, summaries, levels, roundsPerLevel };
+            return { environment, commitSha, host, parallelRuns, startedUtc, summaries, levels, roundsPerLevel };
         }
 
-        function groupRuns(runs) {
-            // Insertion order gives every environment the same commit axis, including reruns.
-            runs.sort((a, b) => a.startedUtc.replace(/Z$/, '').localeCompare(b.startedUtc.replace(/Z$/, '')));
-            commits.clear();
+        function groupRuns(runs, warning) {
+            const byConfiguration = new Map();
+            let count = 0;
             for (const run of runs) {
-                if (!commits.has(run.commitSha)) {
-                    commits.set(run.commitSha, []);
+                const level = run.levels.find(item => item.name === load.value);
+                if (!level) {
+                    continue;
                 }
-                commits.get(run.commitSha).push(run);
+
+                const settings = [run.host, run.parallelRuns, level.name, level.resources, level.pools, level.workflows,
+                    level.jobs, level.workflowJobs, level.nodeCounts.join(' / '), level.capabilities, level.capacities, run.roundsPerLevel];
+                const key = JSON.stringify([run.commitSha, run.environment, ...settings]);
+                if (!byConfiguration.has(key)) {
+                    byConfiguration.set(key, { commit: run.commitSha, environment: run.environment, settings, level, runs: [] });
+                }
+
+                byConfiguration.get(key).runs.push(run);
+                count++;
             }
 
-            const names = [...new Set(runs.map(run => run.environment))].sort();
+            groups = [...byConfiguration.values()];
+            const names = [...new Set(groups.map(group => group.environment))].sort();
             environments = names.map((name, index) => ({ name, color: `hsl(${212 + index * 137.5} 66% 39%)` }));
+            document.getElementById('status').textContent = `Runs: ${count} · Groups: ${groups.length} · Environments: ${names.length}${warning}`;
+            document.getElementById('legend').replaceChildren(...environments.map(environment => {
+                const label = document.createElement('span');
+                labelEnvironment(label, environment);
+                return label;
+            }));
+
+            showConfigurations();
+            selected = groups.length - 1;
+            render();
+            plot.scrollLeft = plot.scrollWidth;
+        }
+
+        function showConfigurations() {
+            configurations.replaceChildren();
+            for (const [index, group] of groups.entries()) {
+                const row = configurations.insertRow();
+                row.insertCell().textContent = index + 1;
+                const commit = row.insertCell();
+                commit.textContent = group.commit.slice(0, 8);
+                commit.title = group.commit;
+                labelEnvironment(row.insertCell(), environments.find(env => env.name === group.environment));
+                for (const value of group.settings) {
+                    row.insertCell().textContent = value ?? '–';
+                }
+            }
         }
 
         async function openFiles() {
@@ -152,16 +199,15 @@
                 }
             }
 
-            groupRuns(runs);
-            const count = `Runs: ${runs.length} · Commits: ${commits.size} · Environments: ${environments.length}`;
             const warning = skipped.length ? ` · Skipped files with missing or unreadable run data: ${skipped.join(', ')}` : '';
-            document.getElementById('status').textContent = count + warning;
             document.querySelector('main').hidden = !runs.length;
             if (!runs.length) {
+                document.getElementById('status').textContent = 'Runs: 0' + warning;
                 return;
             }
 
-            const loads = new Set(runs.flatMap(run => run.summaries.map(s => s.level)));
+            runs.sort((a, b) => a.startedUtc.replace(/Z$/, '').localeCompare(b.startedUtc.replace(/Z$/, '')));
+            const loads = new Set(runs.flatMap(run => run.levels.map(level => level.name)));
             load.replaceChildren(...Array.from(loads, name => new Option(name)));
             load.labels[0].hidden = loads.size === 1;
             if (loads.has('High')) {
@@ -174,15 +220,8 @@
                 operation.value = 'Booking.Confirmed';
             }
 
-            document.getElementById('legend').replaceChildren(...environments.map(environment => {
-                const label = document.createElement('span');
-                labelEnvironment(label, environment);
-                return label;
-            }));
-
-            selected = commits.size - 1;
-            render();
-            plot.scrollLeft = plot.scrollWidth;
+            load.onchange = () => groupRuns(runs, warning);
+            groupRuns(runs, warning);
         }
 
         function median(values) {
@@ -195,14 +234,13 @@
             return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
         }
 
-        function point(runs, environment) {
-            const values = runs.filter(run => run.environment === environment.name).map(run => {
+        function point(group) {
+            const values = group.runs.map(run => {
                 const summary = run.summaries.find(s => s.level === load.value && s.operation === operation.value);
-                const level = run.levels?.find(item => item.name === load.value);
-                return { date: run.startedUtc, summary, value: summary?.[statistic.value], level, rounds: run.roundsPerLevel };
+                return { date: run.startedUtc, summary, value: summary?.[statistic.value], rounds: run.roundsPerLevel };
             });
 
-            return { environment, values, value: median(values.map(run => run.value)) };
+            return { values, value: median(values.map(run => run.value)) };
         }
 
         function format(value) {
@@ -229,33 +267,36 @@
         function inspect(index, points) {
             selected = index;
             chart.querySelector('.active')?.classList.remove('active');
-            chart.querySelectorAll('.commit')[index].classList.add('active');
-            document.getElementById('sha').textContent = [...commits.keys()][index];
+            chart.querySelectorAll('.group')[index].classList.add('active');
+            configurations.querySelector('.active')?.classList.remove('active');
+            configurations.rows[index].classList.add('active');
+            const group = groups[index];
+            const current = points[index];
+            document.getElementById('group-number').textContent = index + 1;
+            document.getElementById('sha').textContent = group.commit;
 
             const details = document.getElementById('details');
             details.replaceChildren();
-            for (const group of points) {
-                for (const [i, run] of group.values.entries()) {
-                    const row = details.insertRow();
-                    if (i === 0) {
-                        const name = row.insertCell();
-                        const aggregate = row.insertCell();
-                        name.rowSpan = aggregate.rowSpan = group.values.length;
-                        labelEnvironment(name, group.environment);
-                        aggregate.textContent = format(group.value);
-                    }
-
-                    row.insertCell().textContent = run.date.replace('T', ' ').replace(/Z$/, '');
-                    row.insertCell().textContent = format(run.value);
-                    row.insertCell().textContent = run.summary?.count ?? '–';
-                    if (statistic.value !== 'failurePercent') {
-                        row.insertCell().textContent = run.summary?.failurePercent?.toFixed(2) ?? '–';
-                    }
-
-                    const counts = row.insertCell();
-                    counts.className = 'workload';
-                    counts.textContent = workload(run.level, run.rounds);
+            for (const [i, run] of current.values.entries()) {
+                const row = details.insertRow();
+                if (i === 0) {
+                    const name = row.insertCell();
+                    const aggregate = row.insertCell();
+                    name.rowSpan = aggregate.rowSpan = current.values.length;
+                    labelEnvironment(name, environments.find(env => env.name === group.environment));
+                    aggregate.textContent = format(current.value);
                 }
+
+                row.insertCell().textContent = run.date.replace('T', ' ').replace(/Z$/, '');
+                row.insertCell().textContent = format(run.value);
+                row.insertCell().textContent = run.summary?.count ?? '–';
+                if (statistic.value !== 'failurePercent') {
+                    row.insertCell().textContent = run.summary?.failurePercent?.toFixed(2) ?? '–';
+                }
+
+                const counts = row.insertCell();
+                counts.className = 'workload';
+                counts.textContent = workload(group.level, run.rounds);
             }
         }
 
@@ -268,15 +309,15 @@
             return element;
         }
 
-        function drawCommits(columns, spacing) {
-            for (const [index, sha] of [...commits.keys()].entries()) {
-                const group = svg(chart, 'g', { class: 'commit', tabindex: 0, 'aria-label': `Commit ${sha}` });
+        function drawGroups(points, spacing) {
+            for (let index = 0; index < groups.length; index++) {
+                const group = svg(chart, 'g', { class: 'group', tabindex: 0, 'aria-label': `Group ${index + 1}` });
                 svg(group, 'rect', { x: spacing * index, y: 4, width: spacing, height: 294, rx: 4 });
-                svg(group, 'text', { x: spacing * (index + .5), y: 285, 'text-anchor': 'middle', 'font-family': 'monospace' }).textContent = sha.slice(0, 8);
+                svg(group, 'text', { x: spacing * (index + .5), y: 285, 'text-anchor': 'middle' }).textContent = index + 1;
                 for (const event of ['pointermove', 'focus', 'click']) {
                     group.addEventListener(event, () => {
                         if (index !== selected) {
-                            inspect(index, columns[index]);
+                            inspect(index, points);
                         }
                     });
                 }
@@ -284,29 +325,29 @@
         }
 
         function render() {
-            if (!commits.size) {
+            if (!groups.length) {
                 return;
             }
 
-            const columns = [...commits.values()].map(runs => environments.map(env => point(runs, env)));
+            const points = groups.map(point);
             const percent = statistic.value === 'failurePercent';
             const metric = statistic.selectedOptions[0].text;
             document.getElementById('metric').textContent = metric;
             document.getElementById('failed').hidden = percent;
             document.getElementById('axis').textContent = percent ? 'Failure rate (%)' : `${metric} · Duration (ms)`;
 
-            const maximum = Math.max(...columns.flat().map(p => p.value ?? 0)) || 1;
+            const maximum = Math.max(...points.map(p => p.value ?? 0)) || 1;
             const magnitude = 10 ** Math.floor(Math.log10(maximum / 4));
             const step = Math.ceil(maximum / 4 / magnitude) * magnitude;
             const ceiling = percent ? Math.min(100, 4 * step) : 4 * step;
-            const spacing = Math.max(88, (plot.clientWidth - 2) / columns.length);
-            const width = spacing * columns.length;
+            const spacing = Math.max(48, (plot.clientWidth - 2) / groups.length);
+            const width = spacing * groups.length;
             const x = index => spacing * (index + .5);
             const y = value => 264 - 242 * value / ceiling;
             chart.setAttribute('width', width);
             chart.replaceChildren();
             scale.replaceChildren();
-            drawCommits(columns, spacing);
+            drawGroups(points, spacing);
 
             const lines = svg(chart, 'g', { 'pointer-events': 'none' });
             for (let i = 0; i <= 4; i++) {
@@ -315,12 +356,11 @@
                 svg(scale, 'text', { x: 55, y: y(value) + 4, 'text-anchor': 'end' }).textContent = Number(value.toPrecision(5));
             }
 
-            for (const [i, environment] of environments.entries()) {
+            for (const environment of environments) {
                 const series = svg(lines, 'g', { fill: environment.color, stroke: environment.color });
                 const coordinates = [];
-                for (const [index, column] of columns.entries()) {
-                    const value = column[i].value;
-                    if (value != null) {
+                for (const [index, { value }] of points.entries()) {
+                    if (groups[index].environment === environment.name && value != null) {
                         coordinates.push(`${x(index)},${y(value)}`);
                         svg(series, 'circle', { cx: x(index), cy: y(value), r: 4 });
                     }
@@ -328,12 +368,12 @@
                 svg(series, 'polyline', { points: coordinates.join(' '), fill: 'none', 'stroke-width': 2 });
             }
 
-            inspect(selected, columns[selected]);
+            inspect(selected, points);
         }
 
         document.getElementById('open').addEventListener('click', () => files.click());
         files.addEventListener('change', openFiles);
-        for (const control of [operation, load, statistic]) {
+        for (const control of [operation, statistic]) {
             control.addEventListener('change', render);
         }
         new ResizeObserver(render).observe(plot);

@@ -14,6 +14,9 @@ namespace DevPack.ScaleTests.Configuration
 	{
 		private Config(IConfiguration configuration, bool isQaOps)
 		{
+			string? parallelRuns = configuration["SCALE_PARALLEL_RUNS"];
+			ParallelRuns = String.IsNullOrWhiteSpace(parallelRuns) ? 1 : Int32.Parse(parallelRuns);
+
 			UseRealDma = isQaOps || IsEnabled(configuration["MEDIAOPS_PLAN_USE_REAL_DMA"]);
 			if (!UseRealDma)
 			{
@@ -51,6 +54,8 @@ namespace DevPack.ScaleTests.Configuration
 		}
 
 		internal bool UseRealDma { get; }
+
+		internal int ParallelRuns { get; }
 
 		internal bool UseCustomScale { get; }
 

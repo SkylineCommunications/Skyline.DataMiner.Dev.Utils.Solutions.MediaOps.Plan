@@ -13,7 +13,6 @@ namespace DevPack.ScaleTests.ScaleUp
 		private const string CapabilityValue = "Available";
 		private const int CapacityValue = 10;
 		private const int BatchSize = 100;
-		private const int BookingWindowMinutes = ScaleLevel.ParallelRuns * ScaleLevel.SlotMinutes;
 
 		private readonly IMediaOpsPlanApi api;
 		private readonly IArtifactWriter writer;
@@ -22,13 +21,14 @@ namespace DevPack.ScaleTests.ScaleUp
 		private readonly Random exampleRandom = new Random();
 		private readonly DateTime day;
 		private readonly DateTime bookingStart;
+		private readonly int bookingWindowMinutes;
 		private readonly string prefix;
 		private readonly List<Guid> capabilityIds = [];
 		private readonly List<Guid> capacityIds = [];
 		private readonly List<Guid> poolIds = [];
 		private readonly List<Resource> resources = [];
 
-		internal MediaOpsWorkload(IMediaOpsPlanApi api, IArtifactWriter writer, DateTime startedUtc, Action<string> log)
+		internal MediaOpsWorkload(IMediaOpsPlanApi api, IArtifactWriter writer, DateTime startedUtc, int parallelRuns, Action<string> log)
 		{
 			this.api = api;
 			this.writer = writer;
@@ -36,6 +36,7 @@ namespace DevPack.ScaleTests.ScaleUp
 
 			day = startedUtc.Date.AddDays(2);
 			bookingStart = day.AddHours(18);
+			bookingWindowMinutes = parallelRuns * ScaleLevel.SlotMinutes;
 			prefix = $"SCALETEST({startedUtc:yyyyMMdd-HHmmss})";
 		}
 
@@ -231,7 +232,7 @@ namespace DevPack.ScaleTests.ScaleUp
 		private void AddJobs(ScaleLevel level)
 		{
 			// Direct jobs can still overlap measurements because they use other resources in the standard loads.
-			var bookingEnd = bookingStart.AddMinutes(BookingWindowMinutes);
+			var bookingEnd = bookingStart.AddMinutes(bookingWindowMinutes);
 			var fromWorkflow = Enumerable.Range(0, level.Jobs)
 				.Where(index =>
 				{
@@ -280,7 +281,7 @@ namespace DevPack.ScaleTests.ScaleUp
 			{
 				// Custom jobs can reuse the workflow resources, so keep the entire measurement window free.
 				var start = day.AddMinutes(index * ScaleLevel.SlotMinutes);
-				return start < bookingStart ? start : start.AddMinutes(BookingWindowMinutes);
+				return start < bookingStart ? start : start.AddMinutes(bookingWindowMinutes);
 			}
 
 			int slots = 24 * 60 / ScaleLevel.SlotMinutes;

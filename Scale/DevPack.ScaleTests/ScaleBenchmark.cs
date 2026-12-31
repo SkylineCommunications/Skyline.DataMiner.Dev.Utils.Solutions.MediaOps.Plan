@@ -56,14 +56,14 @@ namespace DevPack.ScaleTests
 			var additionalConnections = new List<IConnection>();
 			try
 			{
-				for (int run = 1; run < ScaleLevel.ParallelRuns; run++)
+				for (int run = 1; run < config.ParallelRuns; run++)
 				{
 					var runConnection = CreateConnection(config);
 					additionalConnections.Add(runConnection);
 					clients.Add(new MediaOpsPlanApi(runConnection));
 				}
 
-				RunLevels(api, clients, config.Levels);
+				RunLevels(api, clients, config);
 			}
 			finally
 			{
@@ -74,19 +74,19 @@ namespace DevPack.ScaleTests
 			}
 		}
 
-		private void RunLevels(MediaOpsPlanApi api, IReadOnlyList<IMediaOpsPlanApi> clients, ScaleLevel[] levels)
+		private void RunLevels(MediaOpsPlanApi api, IReadOnlyList<IMediaOpsPlanApi> clients, Config config)
 		{
 			var started = DateTime.UtcNow;
 			var attempts = new List<Attempt>();
 			var examples = new JObject();
 			var sampler = new SystemSampler();
 			using var progress = new RunProgress(sampler);
-			var workload = new MediaOpsWorkload(api, new ArtifactWriter(api), started, progress.Log);
+			var workload = new MediaOpsWorkload(api, new ArtifactWriter(api), started, config.ParallelRuns, progress.Log);
 			var jobCreator = api.Jobs;
 
 			using (sampler)
 			{
-				foreach (var level in levels)
+				foreach (var level in config.Levels)
 				{
 					var deferredDeletes = new ConcurrentQueue<Guid>();
 					bool removeResources = true;
@@ -106,7 +106,7 @@ namespace DevPack.ScaleTests
 						}
 						sampler.Stage = $"{level.Name} Examples";
 						examples.Add(level.Name, BundleWriter.SnapshotExamples(workload.ReadExamples()));
-						removeResources = level == levels.Last();
+						removeResources = level == config.Levels.Last();
 					}
 					finally
 					{
@@ -119,7 +119,7 @@ namespace DevPack.ScaleTests
 				}
 			}
 
-			string archive = BundleWriter.Save(started, levels, attempts, sampler.Samples, progress.Durations, examples);
+			string archive = BundleWriter.Save(started, config, attempts, sampler.Samples, progress.Durations, examples);
 			progress.Log($"Results saved: {archive}");
 			Console.WriteLine($"Scale results: {archive}");
 		}

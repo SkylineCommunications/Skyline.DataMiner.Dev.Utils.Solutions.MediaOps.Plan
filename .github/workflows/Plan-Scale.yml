@@ -60,6 +60,7 @@ jobs:
         env:
           SCALE_ENVIRONMENT: ${{ matrix.target_env }}
           SCALE_COMMIT_SHA: ${{ steps.checkout.outputs.commit }}
+          SCALE_PARALLEL_RUNS: ${{ vars.SCALE_PARALLEL_RUNS }}
           USE_CUSTOM_SCALE: ${{ inputs.use_custom_scale || false }}
           SCALE_RESOURCES: ${{ vars.SCALE_RESOURCES }}
           SCALE_POOLS: ${{ vars.SCALE_POOLS }}

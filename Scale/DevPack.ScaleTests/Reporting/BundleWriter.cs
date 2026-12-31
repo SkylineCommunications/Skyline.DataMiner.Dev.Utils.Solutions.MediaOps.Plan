@@ -33,7 +33,7 @@ namespace DevPack.ScaleTests.Reporting
 			return JObject.FromObject(examples, JsonSerializer.Create(SerializerSettings));
 		}
 
-		internal static string Save(DateTime startedUtc, ScaleLevel[] levels, List<Attempt> attempts, List<object> samples, List<object> durations, JObject examples)
+		internal static string Save(DateTime startedUtc, Config config, List<Attempt> attempts, List<object> samples, List<object> durations, JObject examples)
 		{
 			var run = new
 			{
@@ -41,8 +41,10 @@ namespace DevPack.ScaleTests.Reporting
 				CommitSha = BuildMetadata("CommitSha"),
 				StartedUtc = startedUtc,
 				Environment.MachineName,
-				Levels = levels,
-				RoundsPerLevel = ScaleLevel.ParallelRuns * ScaleLevel.MeasuredRounds,
+				config.Host,
+				config.ParallelRuns,
+				config.Levels,
+				RoundsPerLevel = config.ParallelRuns * ScaleLevel.MeasuredRounds,
 				Durations = durations,
 				Summaries = attempts.GroupBy(a => new { a.Level, a.Operation }).Select(Summarize),
 				Attempts = attempts,

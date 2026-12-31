@@ -37,6 +37,20 @@
         #measured td, #booking td { white-space: normal; }
         #calls tbody tr { cursor: pointer; }
         #calls td:last-child { color: #a43119; white-space: normal; text-align: left; }
+        #calls-load { margin-right: 1rem; }
+        #calls-results:not([hidden]) { display: contents; }
+        #calls-filter { display: inline-block; max-width: 100%; }
+        #calls-chart { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .6rem; margin: .6rem 0 1rem; color: #475970; font-size: .8125rem; font-variant-numeric: tabular-nums; }
+        #calls-chart:empty { display: none; }
+        .duration-axis { display: flex; flex-direction: column; justify-content: space-between; height: 14rem; text-align: right; }
+        .rounds { display: grid; grid-template-rows: 14rem auto; text-align: center; }
+        .rounds button { grid-row: 1; display: flex; align-items: end; border: 0; border-bottom: 1px solid #60778d; padding: 0; background: linear-gradient(#e0e8f0 1px, transparent 1px) 0 0 / 100% 50%; cursor: pointer; }
+        .rounds button span { width: calc(100% - 1px); min-height: 2px; background: var(--load-color); }
+        .rounds button:is(:hover, :focus-visible) { background: #d7e9f8; }
+        .rounds button:is(:hover, :focus-visible) span { background: #203247; }
+        .rounds > span { grid-row: 2; justify-self: center; margin-top: .2rem; }
+        .rounds > span:first-of-type { justify-self: start; }
+        .rounds > span:last-of-type { justify-self: end; }
         dialog { width: min(42rem, 88vw); padding: 1.25rem; border: 0; border-radius: .65rem; color: inherit; overflow-wrap: anywhere; }
         dialog::backdrop { background: #10273d88; }
         dialog h2 { margin-top: 0; }
@@ -49,6 +63,7 @@
         @media (max-width: 32rem) {
             body { margin: 1rem auto; }
             h1 { font-size: 1.5rem; }
+            #calls-operation { max-width: calc(100% - .4rem); }
         }
         @media (max-width: 30rem) {
             dialog { box-sizing: border-box; width: calc(100% - 1rem); padding: .75rem; }
@@ -105,14 +120,18 @@
         <label for="measured-load">Load</label>
         <select id="measured-load" aria-label="Load for measured calls" aria-controls="measured"></select>
         <div class="scroll"><table id="measured" aria-label="Measured API calls" hidden></table></div>
+        <h2>Individual calls</h2>
+        <p>Select an operation to chart its duration by round. Select a column or table row to inspect the call and its nearest system sample.</p>
+        <label for="calls-load">Load</label>
+        <select id="calls-load" aria-label="Load for individual calls" aria-controls="calls-results"></select>
+        <div id="calls-results" hidden>
+            <label id="calls-filter">Chart operation<select id="calls-operation" aria-controls="calls-chart"></select></label>
+            <div id="calls-chart"></div>
+            <div class="scroll"><table id="calls" aria-label="Individual calls"></table></div>
+        </div>
         <h2>Stage durations</h2>
         <p>Measurement includes the time between calls.</p>
         <div class="scroll"><table id="durations"></table></div>
-        <h2>Individual calls</h2>
-        <p>Select a call to see its input, output, and the machine and process readings nearest to its start.</p>
-        <label for="calls-load">Load</label>
-        <select id="calls-load" aria-label="Load for individual calls" aria-controls="calls"></select>
-        <div class="scroll"><table id="calls" aria-label="Individual calls" hidden></table></div>
     </main>
     <dialog id="call-details" aria-labelledby="call-title">
         <form method="dialog"><button autofocus>Close</button></form>
@@ -383,7 +402,7 @@
 
         function loadSelector(id, levels, showTable) {
             const select = document.getElementById(id + '-load');
-            const target = document.getElementById(id);
+            const target = document.getElementById(select.getAttribute('aria-controls'));
             select.hidden = select.labels[0].hidden = levels.length === 1;
             if (select.hidden) {
                 target.hidden = false;
@@ -404,9 +423,64 @@
 
         function individualCalls(run, level) {
             const attempts = run.attempts.filter(a => a.level === level);
+            const operation = document.getElementById('calls-operation');
+            const names = [...new Set(attempts.map(a => a.operation))].sort();
+            operation.replaceChildren(new Option('Select operation...', ''), ...names.map(name => new Option(name)));
+            operation.onchange = () => roundChart(run, attempts.filter(a => a.operation === operation.value));
+            document.getElementById('calls-chart').replaceChildren();
+
             const rows = attempts.map(a => [a.startUtc, a.level, a.round, a.operation, a.milliseconds, a.error ?? '']);
             table('calls', ['Start UTC', 'Level', 'Round', 'Operation', 'Duration', 'Error'], rows,
                 (row, index) => linkCall(row.cells[3], attempts[index], run.samples, row));
+        }
+
+        function roundChart(run, attempts) {
+            const chart = document.getElementById('calls-chart');
+            chart.replaceChildren();
+            if (!attempts.length) {
+                return;
+            }
+
+            const maximum = Math.max(...attempts.map(a => a.milliseconds));
+            const axis = document.createElement('div');
+            axis.className = 'duration-axis';
+            for (const value of [maximum, maximum / 2, 0]) {
+                const label = document.createElement('span');
+                label.textContent = `${stageNumber.format(value)} ms`;
+                axis.append(label);
+            }
+
+            const plot = document.createElement('div');
+            plot.className = 'scroll';
+            const rounds = document.createElement('div');
+            rounds.className = 'rounds';
+            rounds.dataset.load = attempts[0].level;
+            rounds.style.gridTemplateColumns = `repeat(${run.roundsPerLevel}, minmax(5px, 1fr))`;
+
+            for (const attempt of attempts.sort((a, b) => a.round - b.round)) {
+                const column = document.createElement('button');
+                column.style.gridColumn = attempt.round;
+                column.title = `Round ${attempt.round} · ${callDuration(attempt.milliseconds, 4)}`;
+                column.setAttribute('aria-label', column.title);
+                column.onclick = () => showCall(attempt, run.samples);
+
+                const bar = document.createElement('span');
+                bar.style.height = `${100 * attempt.milliseconds / maximum}%`;
+                column.append(bar);
+                rounds.append(column);
+            }
+
+            for (let round = 1; round <= run.roundsPerLevel; round++) {
+                if (round === 1 || round % 10 === 0) {
+                    const label = document.createElement('span');
+                    label.style.gridColumn = round;
+                    label.textContent = round;
+                    rounds.append(label);
+                }
+            }
+
+            plot.append(rounds);
+            chart.append(axis, plot);
         }
 
         function workload(run) {
@@ -441,8 +515,8 @@
             timings(run, 'booking', bookings);
             loadSelector('measured', run.levels, level => timings(run, 'measured', api.filter(s => s.level === level)));
 
-            stageDurations(run);
             loadSelector('calls', run.levels, level => individualCalls(run, level));
+            stageDurations(run);
 
             const source = run.environment && run.commitSha ? `${run.environment} · ${run.commitSha.slice(0, 8)} · ` : '';
             runInfo.textContent = `${source}${run.machineName} · ${run.startedUtc} · ${run.roundsPerLevel} rounds per load`;

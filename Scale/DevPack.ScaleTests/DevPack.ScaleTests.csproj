@@ -25,6 +25,7 @@
 	<ItemGroup Condition="'$(SCALE_ENVIRONMENT)' != '' And '$(SCALE_COMMIT_SHA)' != ''">
 		<AssemblyMetadata Include="ScaleEnvironment" Value="$(SCALE_ENVIRONMENT)" />
 		<AssemblyMetadata Include="CommitSha" Value="$(SCALE_COMMIT_SHA)" />
+		<AssemblyMetadata Include="SCALE_PARALLEL_RUNS" Value="$(SCALE_PARALLEL_RUNS)" />
 	</ItemGroup>
 	<ItemGroup Condition="'$(USE_CUSTOM_SCALE)' == 'true'">
 		<AssemblyMetadata Include="USE_CUSTOM_SCALE" Value="true" />
