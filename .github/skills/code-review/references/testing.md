@@ -19,6 +19,14 @@ Include nontrivial error handling, partial-success processing, filtering, mappin
 
 Choose the cheapest layer that proves the contract. Pure tests establish rules/transformations. Simulation-backed tests can execute the actual Plan API and dependency code against an in-memory connection. Real-DMA integration establishes platform behavior not implemented by that simulation. External application tests establish affected UI/callback/deployment boundaries. Do not demand every layer for every rule; do require the relevant boundary when lower-layer tests cannot establish it.
 
+## Test review remarks
+
+During the existing coverage check, leave one short review comment on every new test and on each existing test whose coverage of observable solution behavior changes. Anchor the remark to the test in the diff. If there is no inline anchor, name the file and test in the review body.
+
+- **New test:** Summarize the scenario and the observable outcome the assertions verify. Ask, "Is this the intended behavior to verify?" Check the closest existing tests for the same scenario and assertions.
+- **Overlapping coverage:** In the same remark, cite the existing test by file and method or data case. Give a concrete example of what it verifies and any relevant behavior it leaves unchecked. State what the new test adds, if anything, and mark it as duplicate coverage when it adds none.
+- **Changed coverage in an existing test:** Compare the scenarios and asserted outcomes before and after. State which solution behavior gained or lost coverage or which expected outcome changed. Tie changed expectations to the intended solution behavior. If only coverage changed, say so. For removed or disabled tests, check whether equivalent coverage remains. Skip implementation-only edits that preserve coverage and test-only fixes that restore the intended check.
+
 ## Every bug fix must close its escape gap
 
 A bug fix needs a causal account of **why the existing suite did not detect this particular bug**, not just a new test with a similar name.

@@ -130,13 +130,13 @@ def qaops_outcome(result):
     return 'incomplete'
 
 
-def legacy_test_failure(jobs):
-    if jobs.get('QAOps Integration Tests', {}).get('conclusion') != 'skipped':
+def legacy_test_failure(jobs, qaops_name, legacy_name):
+    if jobs.get(qaops_name, {}).get('conclusion') != 'skipped':
         return False
     if any(job['conclusion'] not in ('success', 'failure', 'skipped') for job in jobs.values()):
         return False
     failed_jobs = [job for name, job in jobs.items()
-                   if name.startswith('Legacy Integration Tests / ') and job['conclusion'] == 'failure']
+                   if name.startswith(f'{legacy_name} / ') and job['conclusion'] == 'failure']
     return bool(failed_jobs) and all(
         any(step['name'] == 'Confirm failed regression tests in TRX' and step['conclusion'] == 'success'
             for step in job.get('steps', []))
@@ -146,7 +146,9 @@ def legacy_test_failure(jobs):
 
 def classify(conclusion, record, jobs, target, backend, sha):
     by_name = {job['name']: job for job in jobs}
-    deploy = by_name.get(f'Legacy Integration Tests / Deploy to {target}', {})
+    qaops_name = f'QAOps Integration Tests ({target})'
+    legacy_name = f'Legacy Integration Tests ({target})'
+    deploy = by_name.get(f'{legacy_name} / Deploy to {target}', {})
     if (record.get('target'), record.get('backend'), record.get('sha')) != (target, backend, sha):
         return 'incomplete'
     unused = 'legacy' if backend == 'qaops' else 'qaops'
@@ -155,14 +157,14 @@ def classify(conclusion, record, jobs, target, backend, sha):
     # A manual partial rerun can reuse a previous deployment or backend result. Only credit work in this attempt.
     if backend == 'legacy' and deploy.get('conclusion') != 'success':
         return 'incomplete'
-    if backend == 'qaops' and by_name.get('QAOps Integration Tests', {}).get('conclusion') != record.get('qaops'):
+    if backend == 'qaops' and by_name.get(qaops_name, {}).get('conclusion') != record.get('qaops'):
         return 'incomplete'
     if conclusion == record.get('gate') == record.get(backend) == 'success':
         return 'passed'
     if conclusion == record.get('gate') == record.get(backend) == 'failure':
         if backend == 'qaops' and record.get('qaops_test_failure') is True:
             return 'failed'
-        if backend == 'legacy' and legacy_test_failure(by_name):
+        if backend == 'legacy' and legacy_test_failure(by_name, qaops_name, legacy_name):
             return 'failed'
     return 'incomplete'
 

@@ -107,12 +107,16 @@ jobs:
       (github.event_name == 'pull_request_review' && github.event.review.state == 'approved' &&
        !github.event.pull_request.draft && github.event.review.commit_id == github.event.pull_request.head.sha)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       regression_environment: ${{ steps.regression_environment.outputs.environment }}
       integration_backend: ${{ steps.regression_environment.outputs.backend }}
       integration_required: >-
         ${{ (github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-alpha')) ||
             github.event_name == 'workflow_dispatch' ||
+            steps.pr_approval.outputs.result == 'true' ||
             (github.event_name == 'pull_request_review' && github.event.review.state == 'approved' &&
              !github.event.pull_request.draft && github.event.review.commit_id == github.event.pull_request.head.sha &&
              steps.regression_environment.outputs.environment != '' &&
@@ -179,7 +183,7 @@ jobs:
             environment="${TARGET_ENV:-MediaOps RT}"
           elif [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF_TYPE" == "tag" ]]; then
             environment="MediaOps RC"
-          elif [[ "$GITHUB_EVENT_NAME" == "pull_request_review" ]]; then
+          elif [[ "$GITHUB_EVENT_NAME" == "pull_request_review" || "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
             if [[ "$PR_BASE_REF" == "main" ]]; then
               environment="MediaOps RT"
             elif [[ "$PR_BASE_REF" == *.*.X && "$PR_BASE_REF" != */* ]]; then
@@ -198,6 +202,27 @@ jobs:
             *) backend="invalid" ;;
           esac
           echo "backend=$backend" >> "$GITHUB_OUTPUT"
+
+      - name: Check for an active PR approval
+        id: pr_approval
+        if: >-
+          github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+          !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository &&
+          steps.regression_environment.outputs.environment != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pull_number = context.payload.pull_request.number;
+            const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number, per_page: 100 });
+            // GitHub lists reviews oldest first. Comments don't replace an approval or a request for changes.
+            const latestStates = new Map();
+            for (const review of reviews) {
+              if (review.user && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) {
+                latestStates.set(review.user.id, review.state);
+              }
+            }
+            return [...latestStates.values()].includes('APPROVED');
 
   nuget_validation:
     name: Validate NuGets
@@ -238,7 +263,7 @@ jobs:
         run: dotnet consolidate -s 'MediaOps Plan.slnx'
 
   qaops_integration_tests:
-    name: QAOps Integration Tests
+    name: QAOps Integration Tests (${{ needs.tag_branch_validation.outputs.regression_environment }})
     if: >-
       ${{ !cancelled() && needs.unit_tests.result == 'success' &&
           needs.tag_branch_validation.outputs.integration_required == 'true' &&
@@ -248,12 +273,12 @@ jobs:
       contents: read
       packages: read
       pull-requests: read
-    # Hold the shared DMA for the entire QAOps job, not just deployment.
+    # RC runs can overlap. Other targets share a lock with Plan Scale.
     concurrency:
       group: >-
-        ${{ needs.tag_branch_validation.outputs.regression_environment == 'MediaOps RT' &&
-            'mediaops-rt-regression' || format('mediaops-regression-{0}',
-              needs.tag_branch_validation.outputs.regression_environment) }}
+        ${{ needs.tag_branch_validation.outputs.regression_environment == 'MediaOps RC' && format('mediaops-rc-run-{0}', github.run_id) ||
+            needs.tag_branch_validation.outputs.regression_environment == 'MediaOps RT' && 'mediaops-rt-regression' ||
+            format('mediaops-regression-{0}', needs.tag_branch_validation.outputs.regression_environment) }}
       cancel-in-progress: false
       queue: max
     environment: ${{ needs.tag_branch_validation.outputs.regression_environment }}
@@ -303,22 +328,36 @@ jobs:
           if ($packages.Count -ne 1) { throw "Expected one $projectName.$env:PACKAGE_VERSION.dmtest; found $($packages.Count)" }
           "path=$($packages[0].FullName)" >> $env:GITHUB_OUTPUT
 
-      - name: Verify approval still covers the current PR head and target
-        if: github.event_name == 'pull_request_review'
+      - name: Recheck PR approval before submitting to QAOps
+        if: github.event_name == 'pull_request_review' || github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
           script: |
             const { owner, repo } = context.repo;
             const pull_number = context.payload.pull_request.number;
             const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number });
-            const { data: review } = await github.rest.pulls.getReview({
-              owner, repo, pull_number, review_id: context.payload.review.id
-            });
-            if (pr.state !== 'open' || pr.draft || pr.base.ref !== context.payload.pull_request.base.ref ||
-                pr.head.repo.full_name !== `${owner}/${repo}` ||
-                pr.head.sha !== context.payload.pull_request.head.sha || review.state !== 'APPROVED' ||
-                review.commit_id !== pr.head.sha) {
-              throw new Error('PR approval is no longer valid for the current head or target. Approve the latest commit to run regression.');
+            let approved;
+            if (context.eventName === 'pull_request_review') {
+              const { data: review } = await github.rest.pulls.getReview({
+                owner, repo, pull_number, review_id: context.payload.review.id
+              });
+              approved = pr.head.sha === context.payload.pull_request.head.sha && review.state === 'APPROVED' &&
+                review.commit_id === pr.head.sha;
+            } else {
+              // Each push tests its own revision, so a newer push doesn't make this run ineligible.
+              // GitHub lists reviews oldest first. Comments don't replace an approval or a request for changes.
+              const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number, per_page: 100 });
+              const latestStates = new Map();
+              for (const review of reviews) {
+                if (review.user && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) {
+                  latestStates.set(review.user.id, review.state);
+                }
+              }
+              approved = [...latestStates.values()].includes('APPROVED');
+            }
+            if (!approved || pr.state !== 'open' || pr.draft || pr.head.repo.full_name !== `${owner}/${repo}` ||
+                pr.base.ref !== context.payload.pull_request.base.ref) {
+              throw new Error('The PR or its approval changed and this run is no longer eligible for regression.');
             }
 
       - name: Run QAOps and wait for results
@@ -338,6 +377,8 @@ jobs:
             '--testsuite-id', $env:QAOPS_TEST_SUITE_ID,
             '--configuration-id', $env:QAOPS_CONFIGURATION_ID,
             '--test-packages', $env:TEST_PACKAGE,
+            # Plan Weekly waits 345 minutes for the whole run, including the jobs before and after QAOps.
+            '--timeout-in-seconds', '19800',
             '-tags', "gha-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT",
             '--result-filepath', "$env:RUNNER_TEMP/qaops-results.json"
           )) { $startInfo.ArgumentList.Add($argument) }
@@ -396,7 +437,7 @@ jobs:
           retention-days: 14
 
   legacy_integration_tests:
-    name: Legacy Integration Tests
+    name: Legacy Integration Tests (${{ needs.tag_branch_validation.outputs.regression_environment }})
     needs: [unit_tests, tag_branch_validation]
     if: >-
       ${{ !cancelled() && needs.unit_tests.result == 'success' &&
@@ -406,12 +447,12 @@ jobs:
       contents: read
       packages: read
       pull-requests: read
-    # Use the QAOps target lock for the entire called workflow, including the test job.
+    # Match the QAOps job's concurrency groups, including the RC exception.
     concurrency:
       group: >-
-        ${{ needs.tag_branch_validation.outputs.regression_environment == 'MediaOps RT' &&
-            'mediaops-rt-regression' || format('mediaops-regression-{0}',
-              needs.tag_branch_validation.outputs.regression_environment) }}
+        ${{ needs.tag_branch_validation.outputs.regression_environment == 'MediaOps RC' && format('mediaops-rc-run-{0}', github.run_id) ||
+            needs.tag_branch_validation.outputs.regression_environment == 'MediaOps RT' && 'mediaops-rt-regression' ||
+            format('mediaops-regression-{0}', needs.tag_branch_validation.outputs.regression_environment) }}
       cancel-in-progress: false
       queue: max
     uses: ./.github/workflows/Plan-Regression.yml

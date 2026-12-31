@@ -59,13 +59,13 @@ For every changed behavior, complete all of these before publishing:
 4. **Prove meaningful coverage.** Apply [the testing gate](references/testing.md): map changed rules and cases to tests, assertions and discovery/execution wiring. For every bug fix, identify why existing tests missed it and how that exact gap is closed. Require regression evidence that detects the original defect; distinguish source inspection from demonstrated fail-before/pass-after results. Missing execution access does not waive coverage requirements; honor the real-environment execution boundary.
 5. **Resolve every candidate.** Check it against the complete flow, contracts, guards and tests. Substantiate or reject it; deduplicate by root cause. Search existing coverage before claiming a test is missing.
 
-**Before publishing, perform a separate omission sweep within this same invocation.** Reconcile the checklist against the complete changed-file list and diff, then recheck cross-file interactions, API/data compatibility, boundaries and test coverage. Finish any missed investigation now. Every semantic change must be accounted for and every candidate resolved.
+**Before publishing, perform a separate omission sweep within this same invocation.** Reconcile the checklist against the complete changed-file list and diff, then recheck cross-file interactions, API/data compatibility, boundaries and test coverage. Confirm that every required [test review remark](references/testing.md#test-review-remarks) is ready. Finish any missed investigation now. Every semantic change must be accounted for and every candidate resolved.
 
-Publish all substantiated findings together only after this gate. No sampling, early stopping, finding caps or deferred domain/testing passes. If required intent or source is unavailable, identify the blocked scope and mark the review incomplete; never invent evidence or claim completion.
+Publish all substantiated findings and required test remarks together only after this gate. No sampling, early stopping, finding caps or deferred domain/testing passes. If required intent or source is unavailable, identify the blocked scope and mark the review incomplete; never invent evidence or claim completion.
 
 ## Concise, actionable findings
 
-Report only concrete defects introduced by the reviewed changes, specific testing-gate violations, or skill references made stale by the PR:
+Limit actionable findings to concrete defects introduced by the reviewed changes, specific testing-gate violations, or skill references made stale by the PR:
 
 - **Defect:** identify the responsible semantic change, realistic trigger, incorrect observable outcome and consequence, and why existing guards do not prevent it.
 - **Coverage gap:** identify the changed rule or fixed bug, missing case/assertion or execution wiring, and smallest suitable test location. Untested nontrivial/business behavior violates the testing gate without needing an invented production failure.
@@ -73,11 +73,11 @@ Report only concrete defects introduced by the reviewed changes, specific testin
 - Omit naming/formatting preferences, hypothetical scale, impossible null states and broad modernization. Consistency or best-practice advice must protect a concrete contract or benefit this change. Do not duplicate compiler/analyzer style remarks.
 - Prefer existing helpers, platform features, standard libraries and installed dependencies. Fix root causes where callers converge; check sibling callers. Avoid speculative abstractions and dependencies; test observable behavior with the smallest meaningful test.
 
-No actionable findings means no remarks.
+Publish the required test remarks as normal review comments even when there are no actionable findings.
 
 ## Follow-up reviews
 
-Verify existing findings and review **previously reviewed head -> current head**. New findings must be caused by new semantic changes, including fix-induced regressions or coverage gaps and effects on otherwise unchanged callers/contracts. **No semantic delta after a completed review means zero new remarks.** Do not reopen completed scope to report previously missed issues.
+Verify existing findings and review **previously reviewed head -> current head**. New findings must be caused by new semantic changes, including fix-induced regressions or coverage gaps and effects on otherwise unchanged callers/contracts. Apply the test remark rules only to that same delta. Do not reopen completed scope to report previously missed issues.
 
 1. Retrieve earlier findings, replies, resolution status and reviewed-head SHAs through GitHub MCP, including older dismissed findings. Do not assume history is automatically supplied.
 2. Verify actual fixes and regression coverage. Keep unresolved findings in their original threads; zero new remarks does not mean they are fixed. Apply the completion gate to the new semantic scope.
